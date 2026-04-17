@@ -37,12 +37,12 @@ static int ask_channel_creation(struct ust_app_session *ua_sess,
 				struct consumer_output *consumer,
 				struct consumer_socket *socket,
 				lsu::registry_session *registry,
+				std::uint32_t chan_id,
 				struct lttng_trace_chunk *trace_chunk,
 				enum lttng_trace_format trace_format)
 {
 	int ret, output;
-	uint32_t chan_id;
-	uint64_t key, chan_reg_key;
+	uint64_t key;
 	struct lttcomm_consumer_msg msg;
 	char shm_path[PATH_MAX] = "";
 	char root_shm_path[PATH_MAX] = "";
@@ -84,28 +84,12 @@ static int ask_channel_creation(struct ust_app_session *ua_sess,
 		}
 	}
 
-	/* Depending on the buffer type, a different channel key is used. */
-	if (ua_sess->buffer_type == LTTNG_BUFFER_PER_UID) {
-		chan_reg_key = ua_chan->tracing_channel_id;
-	} else {
-		chan_reg_key = ua_chan->key;
-	}
-
-	if (ua_chan->attr.type == LTTNG_UST_ABI_CHAN_METADATA) {
-		chan_id = -1U;
-		/*
-		 * Metadata channels shm_path (buffers) are handled within
-		 * session daemon. Consumer daemon should not try to create
-		 * those buffer files.
-		 */
-	} else {
-		{
-			auto locked_registry = registry->lock();
-			auto& ust_reg_chan = registry->channel(chan_reg_key);
-
-			chan_id = ust_reg_chan.id;
-		}
-
+	/*
+	 * Metadata channels shm_path (buffers) are handled within
+	 * session daemon. Consumer daemon should not try to create
+	 * those buffer files.
+	 */
+	if (ua_chan->attr.type != LTTNG_UST_ABI_CHAN_METADATA) {
 		if (ua_sess->shm_path[0]) {
 			strncpy(shm_path, ua_sess->shm_path, sizeof(shm_path));
 			shm_path[sizeof(shm_path) - 1] = '\0';
@@ -230,9 +214,30 @@ int ust_consumer_ask_channel(struct ust_app_session *ua_sess,
 		goto error;
 	}
 
+	/*
+	 * Extract the channel id from the registry before acquiring
+	 * the consumer socket lock to follow the established convention
+	 * (see the circular-dependency note in ust_app_push_metadata()):
+	 * the registry lock must never be acquired while a consumer
+	 * socket lock is held.
+	 */
+	std::uint32_t chan_id;
+	if (ua_chan->attr.type == LTTNG_UST_ABI_CHAN_METADATA) {
+		chan_id = -1U;
+	} else {
+		/* Depending on the buffer type, a different channel key is used. */
+		const auto chan_reg_key = ua_sess->buffer_type == LTTNG_BUFFER_PER_UID ?
+			ua_chan->tracing_channel_id :
+			ua_chan->key;
+		auto locked_registry = registry->lock();
+		auto& ust_reg_chan = registry->channel(chan_reg_key);
+
+		chan_id = ust_reg_chan.id;
+	}
+
 	pthread_mutex_lock(socket->lock);
 	ret = ask_channel_creation(
-		ua_sess, ua_chan, consumer, socket, registry, trace_chunk, trace_format);
+		ua_sess, ua_chan, consumer, socket, registry, chan_id, trace_chunk, trace_format);
 	pthread_mutex_unlock(socket->lock);
 	if (ret < 0) {
 		ERR("ask_channel_creation consumer command failed");
