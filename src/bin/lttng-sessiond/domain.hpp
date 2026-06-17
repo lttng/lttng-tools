@@ -141,13 +141,11 @@ private:
 	recording_channel_configuration&
 	_add_channel(recording_channel_configuration::uptr new_channel) override
 	{
-		const auto& name = new_channel->name;
-
-		auto result = channels.emplace(name, std::move(new_channel));
+		auto result = channels.emplace(new_channel->name, std::move(new_channel));
 		if (!result.second) {
 			throw std::runtime_error(fmt::format(
 				"Failed to add channel to domain, name already in use: channel_name=`{}`",
-				name));
+				result.first->first));
 		}
 
 		return *(result.first->second);
