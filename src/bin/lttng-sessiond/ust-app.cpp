@@ -6985,6 +6985,12 @@ static int handle_app_register_channel_notification(int sock,
 	chan_id = ust_reg_chan.id;
 
 	/*
+	 * The channel's event context is only committed to the registry once the
+	 * registration completes.
+	 */
+	lst::type::cuptr pending_event_context;
+
+	/*
 	 * The application returns the typing information of the channel's
 	 * context fields. In per-PID buffering mode, this is the first and only
 	 * time we get this information. It is our chance to finalize the
@@ -7006,12 +7012,10 @@ static int handle_app_register_channel_notification(int sock,
 			lsu::ctl_field_quirks::UNDERSCORE_PREFIXED_VARIANT_TAG_MAPPINGS);
 
 		if (!ust_reg_chan.is_registered()) {
-			lst::type::cuptr event_context = app_context_fields.size() ?
-				lttng::make_unique<lst::structure_type>(
-					0, std::move(app_context_fields)) :
-				nullptr;
-
-			ust_reg_chan.event_context(std::move(event_context));
+			if (!app_context_fields.empty()) {
+				pending_event_context = lttng::make_unique<lst::structure_type>(
+					0, std::move(app_context_fields));
+			}
 		} else {
 			/*
 			 * Validate that the context fields match between
@@ -7074,6 +7078,11 @@ reply:
 		}
 
 		return ret;
+	}
+
+	/* Commit the context typing provided by the first application to register this channel. */
+	if (pending_event_context) {
+		ust_reg_chan.event_context(std::move(pending_event_context));
 	}
 
 	/* This channel registry's registration is completed. */
