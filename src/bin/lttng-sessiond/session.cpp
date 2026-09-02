@@ -1826,8 +1826,11 @@ void ls::user_space_consumer_channel_keys::iterator::_advance_one_per_uid()
 			}
 		}
 
-		/* Assumes a registry can't be empty. */
-		LTTNG_ASSERT(cds_lfht_iter_get_node(&_position.channel_iterator.iter));
+		/*
+		 * Note that a registry can be empty when a channel's creation
+		 * failed (e.g. a relayd error is encountered) and its buffer
+		 * registry channel was removed.
+		 */
 	} else {
 		lttng_ht_get_next(position.current_registry->registry->channels,
 				  &_position.channel_iterator);

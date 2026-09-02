@@ -313,6 +313,12 @@ public:
 				buffer_reg_uid *current_registry = nullptr;
 			} _per_uid;
 
+			/*
+			 * Position within the current registry's data channels. A
+			 * null node is a valid position that means the metadata
+			 * channel. A registry may also have no data channels at
+			 * all, in which case the position is null from the start.
+			 */
 			lttng_ht_iter channel_iterator = {};
 		};
 
