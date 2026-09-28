@@ -1708,8 +1708,10 @@ void ls::user_space_consumer_channel_keys::iterator::_skip_to_next_app_per_pid(
 					(*position.current_app_session)->channels,
 					(void *) _creation_context._channel_filter->name.data(),
 					&_position.channel_iterator);
-				LTTNG_ASSERT(
-					cds_lfht_iter_get_node(&_position.channel_iterator.iter));
+				if (!cds_lfht_iter_get_node(&_position.channel_iterator.iter)) {
+					/* The channel's creation failed for this app. Skip it. */
+					continue;
+				}
 			}
 		}
 
@@ -1725,11 +1727,55 @@ void ls::user_space_consumer_channel_keys::iterator::_init_per_pid() noexcept
 	_skip_to_next_app_per_pid(true);
 }
 
+void ls::user_space_consumer_channel_keys::iterator::_skip_to_next_registry_per_uid(
+	bool try_current) noexcept
+{
+	auto& position = _position._per_uid;
+
+	while (true) {
+		if (!try_current) {
+			if (position.current_registry->lnode.next == position.registry_list_head) {
+				_is_end = true;
+				return;
+			}
+
+			position.current_registry = lttng::utils::container_of(
+				position.current_registry->lnode.next, &buffer_reg_uid::lnode);
+		} else {
+			try_current = false;
+		}
+
+		if (!_creation_context._channel_filter) {
+			/* No filter; point to the first channel, if any (creation can fail). */
+			lttng_ht_get_first(position.current_registry->registry->channels,
+					   &_position.channel_iterator);
+			return;
+		}
+
+		if (_creation_context._channel_filter->is_metadata()) {
+			/* An invalid iterator will cause the "metadata" value to be delivered. */
+			_position.channel_iterator = {};
+			return;
+		}
+
+		/* A filter was specified, point to the target channel. */
+		const auto config_key = _creation_context._channel_filter->config_key();
+
+		lttng_ht_lookup(position.current_registry->registry->channels,
+				&config_key,
+				&_position.channel_iterator);
+		if (cds_lfht_iter_get_node(&_position.channel_iterator.iter)) {
+			return;
+		}
+
+		/* The channel's creation failed for this registry. Skip it. */
+	}
+}
+
 void ls::user_space_consumer_channel_keys::iterator::_init_per_uid() noexcept
 {
 	auto& position = _position._per_uid;
 
-	/* Start the iteration: get the first registry and point to its first channel. */
 	if (lttng::urcu::is_list_empty(&_creation_context._session.buffer_reg_uid_list)) {
 		_is_end = true;
 		return;
@@ -1738,30 +1784,7 @@ void ls::user_space_consumer_channel_keys::iterator::_init_per_uid() noexcept
 	position.registry_list_head = &_creation_context._session.buffer_reg_uid_list;
 	position.current_registry = lttng::utils::container_of(
 		_creation_context._session.buffer_reg_uid_list.next, &buffer_reg_uid::lnode);
-	if (!_creation_context._channel_filter) {
-		/* No filter; point to the registry's first channel. */
-		lttng_ht_get_first(position.current_registry->registry->channels,
-				   &_position.channel_iterator);
-	} else {
-		/* A filter was specified, point to the target channel. */
-		if (_creation_context._channel_filter->is_metadata()) {
-			/*
-			 * An invalid iterator will cause the "metadata" value to be
-			 * delivered.
-			 */
-			_position.channel_iterator.iter = {};
-		} else {
-			const auto config_key = _creation_context._channel_filter->config_key();
-
-			lttng_ht_lookup(position.current_registry->registry->channels,
-					&config_key,
-					&_position.channel_iterator);
-			if (!cds_lfht_iter_get_node(&_position.channel_iterator.iter)) {
-				/* No stream set allocated for this channel yet. */
-				_is_end = true;
-			}
-		}
-	}
+	_skip_to_next_registry_per_uid(true);
 }
 
 void ls::user_space_consumer_channel_keys::iterator::_advance_one_per_pid()
@@ -1789,8 +1812,6 @@ void ls::user_space_consumer_channel_keys::iterator::_advance_one_per_pid()
 
 void ls::user_space_consumer_channel_keys::iterator::_advance_one_per_uid()
 {
-	auto& position = _position._per_uid;
-
 	if (_creation_context._channel_filter ||
 	    !cds_lfht_iter_get_node(&_position.channel_iterator.iter)) {
 		/*
@@ -1798,43 +1819,12 @@ void ls::user_space_consumer_channel_keys::iterator::_advance_one_per_uid()
 		 * current channel is the only one matching the filter, and thus, is considered the
 		 * "last" channel for this iteration. Move on to the next registry.
 		 */
-		if (position.current_registry->lnode.next == position.registry_list_head) {
-			_is_end = true;
-			return;
-		}
-
-		position.current_registry = lttng::utils::container_of(
-			position.current_registry->lnode.next, &buffer_reg_uid::lnode);
-
-		if (!_creation_context._channel_filter) {
-			/* No filter; point to the registry's first channel. */
-			lttng_ht_get_first(position.current_registry->registry->channels,
-					   &_position.channel_iterator);
-		} else {
-			if (_creation_context._channel_filter->is_metadata()) {
-				_position.channel_iterator = {};
-			} else {
-				const auto config_key =
-					_creation_context._channel_filter->config_key();
-
-				/* A filter was specified, point to the target channel. */
-				lttng_ht_lookup(position.current_registry->registry->channels,
-						&config_key,
-						&_position.channel_iterator);
-				LTTNG_ASSERT(
-					cds_lfht_iter_get_node(&_position.channel_iterator.iter));
-			}
-		}
-
-		/*
-		 * Note that a registry can be empty when a channel's creation
-		 * failed (e.g. a relayd error is encountered) and its buffer
-		 * registry channel was removed.
-		 */
-	} else {
-		lttng_ht_get_next(position.current_registry->registry->channels,
-				  &_position.channel_iterator);
+		_skip_to_next_registry_per_uid(false);
+		return;
 	}
+
+	lttng_ht_get_next(_position._per_uid.current_registry->registry->channels,
+			  &_position.channel_iterator);
 }
 
 bool ls::user_space_consumer_channel_keys::iterator::operator==(const iterator& other) const noexcept

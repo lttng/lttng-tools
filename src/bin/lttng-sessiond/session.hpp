@@ -332,6 +332,7 @@ public:
 		lttng::sessiond::ust::registry_session *_get_registry_session_per_pid();
 
 		void _init_per_uid() noexcept;
+		void _skip_to_next_registry_per_uid(bool try_current) noexcept;
 		void _advance_one_per_uid();
 		key _get_current_value_per_uid() const noexcept;
 		lttng::sessiond::ust::registry_session *_get_registry_session_per_uid();
