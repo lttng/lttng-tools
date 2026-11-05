@@ -964,6 +964,11 @@ class _Environment(logger._Logger):
         # type: () -> pathlib.Path
         return self._project_root / "src" / "bin" / "lttng" / "lttng"
 
+    @property
+    def lttng_crash_path(self):
+        # type: () -> pathlib.Path
+        return self._project_root / "src" / "bin" / "lttng-crash" / "lttng-crash"
+
     def _relayd_port(self, port_name):
         port_attr = "_relayd_{}_port".format(port_name)
         if getattr(self, port_attr) == 0:

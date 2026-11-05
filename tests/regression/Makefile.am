@@ -78,7 +78,8 @@ SERIAL_TESTS = tools/base-path/test_ust \
 	tools/channel/test_channel_allocation_policy_per_channel.py \
 	tools/trace-format/test_trace_format_kernel.py
 
-TESTS = tools/clear/test_disallow.py \
+TESTS = tools/crash/test_input_bounds.py \
+	tools/clear/test_disallow.py \
 	tools/clear/test_ust.py \
 	tools/clear/test_ust_multi_user.py \
 	tools/live/test_early_inactive_app.py \
