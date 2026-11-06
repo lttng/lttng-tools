@@ -28,6 +28,7 @@ TESTS = \
 	test_kprobe_event_rule_event_name \
 	test_uprobe_event_rule_event_name \
 	test_log_level_rule \
+	test_math \
 	test_notification \
 	test_payload \
 	test_poller \
@@ -72,6 +73,7 @@ noinst_PROGRAMS = \
 	test_kprobe_event_rule_event_name \
 	test_uprobe_event_rule_event_name \
 	test_log_level_rule \
+	test_math \
 	test_notification \
 	test_payload \
 	test_poller \
@@ -212,6 +214,10 @@ test_uuid_LDADD = $(LIBTAP) $(LIBCOMMON_GPL)
 # buffer view unit test
 test_buffer_view_SOURCES = test_buffer_view.cpp
 test_buffer_view_LDADD = $(LIBTAP) $(LIBCOMMON_GPL)
+
+# math unit test
+test_math_SOURCES = test_math.cpp
+test_math_LDADD = $(LIBTAP)
 
 # payload unit test
 test_payload_SOURCES = test_payload.cpp
