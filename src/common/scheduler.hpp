@@ -106,10 +106,37 @@ protected:
 	bool _canceled = false;
 
 private:
-	virtual bool _must_be_rescheduled() const noexcept
+	virtual std::optional<duration_ns> _rescheduling_period() const noexcept
 	{
 		/* A "once" task is not rescheduled once it has run. */
-		return false;
+		return std::nullopt;
+	}
+
+	/*
+	 * The cancellation check, the run, and the update of the deadline share
+	 * a critical section so that a cancellation can't be missed between
+	 * them.
+	 *
+	 * Returns the next deadline of a task which must be queued again.
+	 */
+	std::optional<absolute_time>
+	_run_and_set_next_scheduled_time(absolute_time current_time) noexcept
+	{
+		const std::lock_guard<std::mutex> lock(_mutex);
+
+		if (_canceled) {
+			return std::nullopt;
+		}
+
+		_run(current_time);
+
+		const auto rescheduling_period = _rescheduling_period();
+		if (_canceled || !rescheduling_period) {
+			return std::nullopt;
+		}
+
+		_next_scheduled_time = current_time + *rescheduling_period;
+		return _next_scheduled_time;
 	}
 
 	absolute_time _get_next_scheduled_time() const noexcept
@@ -128,7 +155,7 @@ private:
 		 * Re-arm the task: scheduling it (the only caller of this method) clears a
 		 * previous cancellation so that a suspended task can be resumed by scheduling
 		 * it again. A task that cancels itself from within _run() is not affected since
-		 * it is not rescheduled (see _must_be_rescheduled()).
+		 * it is not rescheduled (see _run_and_set_next_scheduled_time()).
 		 */
 		_canceled = false;
 		_next_scheduled_time = next_time;
@@ -200,10 +227,9 @@ protected:
 	}
 
 private:
-	bool _must_be_rescheduled() const noexcept override
+	std::optional<duration_ns> _rescheduling_period() const noexcept override
 	{
-		const std::lock_guard lock(_mutex);
-		return !_canceled;
+		return period();
 	}
 
 	std::atomic<std::int64_t> _period_ns;
@@ -303,12 +329,19 @@ private:
 	/* Run a task and reschedule it, if necessary. */
 	void _run_task(task::sptr task) noexcept
 	{
-		task->run(_last_tick);
-		if (task->_must_be_rescheduled()) {
-			auto& periodic_task_to_schedule = static_cast<periodic_task&>(*task);
-
-			schedule(std::move(task), _last_tick + periodic_task_to_schedule.period());
+		const auto next_scheduled_time = task->_run_and_set_next_scheduled_time(_last_tick);
+		if (!next_scheduled_time) {
+			return;
 		}
+
+		const std::lock_guard<std::mutex> lock(_mutex);
+
+		for (const auto& callback : _task_scheduled_callbacks) {
+			callback(*next_scheduled_time);
+		}
+
+		/* A task canceled since it ran is skipped when its deadline expires. */
+		_task_heap.insert(std::move(task));
 	}
 
 	class task_heap {
