@@ -397,6 +397,35 @@ void test_task_die()
 	ok(task_run_count == 3,
 	   "Periodic task scheduled to run only three times only ran three times");
 }
+
+void test_task_canceled_while_rescheduled()
+{
+	lttng::scheduling::scheduler scheduler;
+	unsigned int task_run_count = 0;
+
+	auto my_task = std::make_shared<periodic_task>(lttng::scheduling::duration_ns(100),
+						       task_run_count);
+
+	scheduler.schedule(my_task, ns_to_time_point(0) + my_task->period());
+
+	/*
+	 * The callback is invoked as the scheduler re-queues the task after it
+	 * ran, which mocks another thread canceling the task at that exact
+	 * moment. This is fairly tied to the implementation of the scheduler
+	 * and may become irrelevant; it's not testing a guarantee offered to
+	 * external users, it's a bug reproducer.
+	 */
+	scheduler.add_task_scheduled_callback(
+		[&my_task](lttng::scheduling::absolute_time) { my_task->cancel(); });
+
+	scheduler.tick(ns_to_time_point(100));
+	ok(task_run_count == 1, "Periodic task scheduled @ 100 ran during tick @ 100");
+	ok(my_task->canceled(), "Periodic task canceled while it is rescheduled remains canceled");
+
+	scheduler.tick(ns_to_time_point(200));
+	ok(task_run_count == 1,
+	   "Periodic task canceled while it is rescheduled did not run during tick @ 200");
+}
 } /* namespace periodic_scheduling */
 
 namespace task_execution {
@@ -434,7 +463,7 @@ void test_task_die()
 
 int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv)
 {
-	plan_tests(50);
+	plan_tests(53);
 
 	once_scheduling::test_task_not_ran_immediately();
 	once_scheduling::test_task_not_ran_before_deadline();
@@ -453,6 +482,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv)
 	periodic_scheduling::test_task_ran_on_deadline();
 	periodic_scheduling::test_task_rescheduled();
 	periodic_scheduling::test_task_die();
+	periodic_scheduling::test_task_canceled_while_rescheduled();
 
 	task_execution::test_stop();
 	task_execution::test_task_die();
