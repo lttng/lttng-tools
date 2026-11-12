@@ -135,16 +135,15 @@ private:
 			return std::nullopt;
 		}
 
-		_next_scheduled_time = current_time + *rescheduling_period;
-		return _next_scheduled_time;
+		const auto next_scheduled_time = current_time + *rescheduling_period;
+
+		_next_scheduled_time.store(next_scheduled_time);
+		return next_scheduled_time;
 	}
 
 	absolute_time _get_next_scheduled_time() const noexcept
 	{
-		const std::lock_guard lock(_mutex);
-
-		LTTNG_ASSERT(_next_scheduled_time.has_value());
-		return *_next_scheduled_time;
+		return _next_scheduled_time.load();
 	}
 
 	void _set_next_scheduled_time(absolute_time next_time) noexcept
@@ -158,17 +157,10 @@ private:
 		 * it is not rescheduled (see _run_and_set_next_scheduled_time()).
 		 */
 		_canceled = false;
-		_next_scheduled_time = next_time;
+		_next_scheduled_time.store(next_time);
 	}
 
-	/*
-	 * nullopt means not scheduled.
-	 *
-	 * Don't access directly, use _get_next_scheduled_time() and
-	 * _set_next_scheduled_time() to ensure proper locking.
-	 */
-	std::optional<absolute_time> _next_scheduled_time;
-
+	std::atomic<absolute_time> _next_scheduled_time{ absolute_time{} };
 	const std::string _name{ "Anonymous" };
 };
 
