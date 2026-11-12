@@ -442,7 +442,7 @@ void test_stop()
 void test_task_die()
 {
 	lttng::scheduling::scheduler scheduler;
-	lttng::scheduling::task_executor executor(scheduler);
+	const lttng::scheduling::task_executor executor(scheduler);
 	unsigned int task_run_count = 0;
 
 	auto my_task = std::make_shared<periodic_scheduling::periodic_task_die_after_3>(
