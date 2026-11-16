@@ -10,9 +10,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <random>
 #include <tap/tap.h>
+#include <thread>
 #include <vector>
 
 /* For error.hpp */
@@ -460,11 +463,69 @@ void test_task_die()
 }
 
 } /* namespace task_execution */
+
+namespace concurrency {
+
+constexpr auto blocked_operation_timeout = std::chrono::seconds(30);
+
+class blocking_task final : public lttng::scheduling::task {
+public:
+	blocking_task(std::promise<void>& is_running, std::shared_future<void> can_complete) :
+		_is_running{ is_running }, _can_complete{ std::move(can_complete) }
+	{
+	}
+
+	void _run([[maybe_unused]] lttng::scheduling::absolute_time current_time) noexcept override
+	{
+		_is_running.set_value();
+		_can_complete.wait();
+	}
+
+private:
+	std::promise<void>& _is_running;
+	const std::shared_future<void> _can_complete;
+};
+
+void test_scheduler_not_blocked_by_running_queued_task()
+{
+	lttng::scheduling::scheduler scheduler;
+	std::promise<void> is_running;
+	std::promise<void> can_complete;
+	bool other_task_ran = false;
+
+	auto queued_task =
+		std::make_shared<blocking_task>(is_running, can_complete.get_future().share());
+	auto other_task = std::make_shared<once_scheduling::task_once>(other_task_ran);
+
+	scheduler.schedule(queued_task, ns_to_time_point(100));
+
+	/* Run the task directly, from another thread, while it remains queued. */
+	std::thread runner([&queued_task]() { queued_task->run(ns_to_time_point(0)); });
+
+	is_running.get_future().wait();
+
+	auto schedule_result = std::async(std::launch::async, [&scheduler, &other_task]() {
+		scheduler.schedule(other_task, ns_to_time_point(200));
+	});
+	ok(schedule_result.wait_for(blocked_operation_timeout) == std::future_status::ready,
+	   "Scheduling a task doesn't wait for a queued task which is running");
+
+	auto tick_result = std::async(std::launch::async,
+				      [&scheduler]() { scheduler.tick(ns_to_time_point(50)); });
+	ok(tick_result.wait_for(blocked_operation_timeout) == std::future_status::ready,
+	   "Ticking before any deadline doesn't wait for a queued task which is running");
+
+	can_complete.set_value();
+	runner.join();
+	schedule_result.get();
+	tick_result.get();
+}
+} /* namespace concurrency */
 } /* namespace */
 
 int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv)
 {
-	plan_tests(53);
+	plan_tests(55);
 
 	once_scheduling::test_task_not_ran_immediately();
 	once_scheduling::test_task_not_ran_before_deadline();
@@ -487,6 +548,8 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv)
 
 	task_execution::test_stop();
 	task_execution::test_task_die();
+
+	concurrency::test_scheduler_not_blocked_by_running_queued_task();
 
 	return exit_status();
 }
