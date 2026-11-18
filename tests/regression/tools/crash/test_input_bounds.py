@@ -44,12 +44,10 @@ import normand
 #                         reader owns
 #   FILE_SIZE             End of file
 WORD_SIZE = 8
-SUBBUF_SIZE = 256
+SUBBUF_SIZE = 4096
 NUM_SUBBUF = 4
 DATA_AREA_COUNT = NUM_SUBBUF + 1
 # The size is arbitrary, it can be anything >= 8.
-# The template writes one word at the start of each array element, so any
-# element size of at least 8 bytes works.
 ARRAY_ELEMENT_SIZE = 16
 BACKEND_PAGES_OFFSET = 512
 SUBBUF_DATA_OFFSET = 1024
@@ -268,13 +266,13 @@ class Vars(dict):
                 "sb_backend_p_offset": 0,
                 "content_size": 0,
                 "packet_size": 0,
-                # Length - platform dependant, on 64-bit platforms this 8 bytes.
-                "length_prod_offset": 8,
-                "length_consumed_offset": 8,
-                "length_commit_hot_seq": 8,
-                "length_buf_wsb_id": 8,
-                "length_sb_array_shmp_offset": 8,
-                "length_sb_backend_p_offset": 8,
+                # Length: a word of the traced application for the first six.
+                "length_prod_offset": WORD_SIZE,
+                "length_consumed_offset": WORD_SIZE,
+                "length_commit_hot_seq": WORD_SIZE,
+                "length_buf_wsb_id": WORD_SIZE,
+                "length_sb_array_shmp_offset": WORD_SIZE,
+                "length_sb_backend_p_offset": WORD_SIZE,
                 "length_content_size": 8,
                 "length_packet_size": 8,
                 # Strides must be non-zero. They default to the value of
@@ -286,6 +284,7 @@ class Vars(dict):
                 # Provide a valid geometry by default
                 # buf_size == subbuf_size * num_subbuf
                 # subbuf_size & num_subbuf must be powers of 2
+                # subbuf_size must be at least 4096
                 "buf_size": SUBBUF_SIZE * NUM_SUBBUF,
                 "subbuf_size": SUBBUF_SIZE,
                 "num_subbuf": NUM_SUBBUF,
@@ -647,7 +646,8 @@ if __name__ == "__main__":
     )
 
     produced_more_than_consumed = {
-        "produced": 555,
+        # The producer is in the third sub-buffer, the consumer in the first
+        "produced": 2 * SUBBUF_SIZE + 43,
         "consumed": 140,
         # Auto-calculate in normand
         "prod_offset": None,
@@ -715,7 +715,7 @@ if __name__ == "__main__":
                 **produced_more_than_consumed,
                 **{
                     # For the writer_subbuf_index to be >= 1 so the stride calculation isn't multiplied by 0
-                    "consumed": 280,
+                    "consumed": SUBBUF_SIZE + 24,
                     "stride_commit_hot_array": 1010101010,
                 },
             },
@@ -730,7 +730,7 @@ if __name__ == "__main__":
                 **produced_more_than_consumed,
                 **{
                     # For the writer_subbuf_index to be >= 1 so the stride calculation isn't multiplied by 0
-                    "consumed": 280,
+                    "consumed": SUBBUF_SIZE + 24,
                     # The commit seq must be > 0.
                     "commit_counts": [0, 1],
                     "stride_buf_wsb_array": 1010101010,
@@ -746,7 +746,7 @@ if __name__ == "__main__":
             changes={
                 **produced_more_than_consumed,
                 **{
-                    "consumed": 280,
+                    "consumed": SUBBUF_SIZE + 24,
                     # The commit seq must be > 0.
                     "commit_counts": [0, 1],
                     # Set the data so that the backend_subbuf_index is 1
@@ -763,15 +763,18 @@ if __name__ == "__main__":
         **produced_more_than_consumed,
         **{
             # The commit_seq must be > 0, otherwise the the sub-buffer is considered empty
-            "commit_counts": [256],
+            "commit_counts": [SUBBUF_SIZE],
         },
     }
-    for attr in [
-        "commit_hot_seq",
-        "buf_wsb_id",
-        "sb_array_shmp_offset",
-        "sb_backend_p_offset",
-    ]:
+    out_of_bounds_field_offset = 101010102
+    # A field of an array element must be within the stride of its array.
+    stride_which_contains_field = out_of_bounds_field_offset + 8
+    for attr, attr_changes in {
+        "commit_hot_seq": {"stride_commit_hot_array": stride_which_contains_field},
+        "buf_wsb_id": {"stride_buf_wsb_array": stride_which_contains_field},
+        "sb_array_shmp_offset": {"stride_sb_array": stride_which_contains_field},
+        "sb_backend_p_offset": {},
+    }.items():
         per_abi_tests.extend(
             [
                 Case(
@@ -786,7 +789,8 @@ if __name__ == "__main__":
                     "Read attribute '{}' out of bounds".format(attr),
                     changes={
                         **produced_more_than_consumed_with_array_data,
-                        **{attr: 101010102},
+                        **attr_changes,
+                        **{attr: out_of_bounds_field_offset},
                     },
                     expected_returncode=1,
                 ),
@@ -802,14 +806,14 @@ if __name__ == "__main__":
         **produced_more_than_consumed_with_array_data,
         **{
             # Don't run over multiple sub-buffers, just check subbuffer 0
-            "produced": 255,
-            # This is set to the subbuf size (256) so that the packet_size field is read
-            "commit_counts": [256],
+            "produced": SUBBUF_SIZE - 1,
+            # This is set to the subbuf size so that the packet_size field is read
+            "commit_counts": [SUBBUF_SIZE],
             # This data is used to find the index of the sb_array from the start of the file
             "sub_buffer_ids": [0],
             # At _backend_pages
-            "backend_pages_offsets": [512],
-            "sub_buffer_data_offsets": [1024],
+            "backend_pages_offsets": [BACKEND_PAGES_OFFSET],
+            "sub_buffer_data_offsets": [SUBBUF_DATA_OFFSET],
             # Packet size field (offset 0 of data area 0) of 1024 bits,
             # that is 128 bytes.
             "sub_buffer_words": {0: [(0, 1024)]},
@@ -871,9 +875,9 @@ if __name__ == "__main__":
                 **{
                     "packet_size": 8,
                     "sub_buffer_words": {
-                        # Packet size field (now at offset 8) of 0xf00 bits,
-                        # that is 480 bytes, more than the sub-buffer.
-                        0: [(0, 1024), (8, 0x0F00)]
+                        # Packet size field (now at offset 8) of twice the
+                        # sub-buffer size.
+                        0: [(0, 1024), (8, 8 * 2 * SUBBUF_SIZE)]
                     },
                 },
             },
@@ -927,8 +931,10 @@ if __name__ == "__main__":
         "Unknown ring buffer mode": {"mode": 2},
         "Unknown word size": {"word_size": 3},
         "Sub-buffer count which isn't a power of two": {"num_subbuf": 3},
-        "Sub-buffer size which isn't a power of two": {"subbuf_size": 300},
-        "Buffer size which isn't the size of its sub-buffers": {"buf_size": 2048},
+        "Sub-buffer size which isn't a power of two": {"subbuf_size": 5000},
+        "Buffer size which isn't the size of its sub-buffers": {
+            "buf_size": 2 * SUBBUF_SIZE
+        },
     }
     for attr in ["commit_hot_array", "buf_wsb_array", "sb_array"]:
         invalid_header_changes["Zero stride of array '{}'".format(attr)] = {
@@ -1072,7 +1078,7 @@ if __name__ == "__main__":
         ),
         **{
             "word_size": 4,
-            "consumed": 0xFFFFFE00,
+            "consumed": 2**32 - 2 * SUBBUF_SIZE,
             "produced": SUBBUF_SIZE,
         },
     }
