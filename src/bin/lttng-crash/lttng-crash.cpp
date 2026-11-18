@@ -36,8 +36,10 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <inttypes.h>
+#include <iterator>
 #include <limits>
 #include <memory>
+#include <set>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -1385,11 +1387,60 @@ inline uint64_t subbuffer_id_get_index(bool extra_reader_subbuf, uint64_t id, un
 		return id;
 }
 
+/* Used to assert that all sub-buffers are only extracted once. */
+class extracted_subbuffer_registry final {
+public:
+	explicit extracted_subbuffer_registry(const std::uint64_t subbuf_size) noexcept :
+		_subbuf_size(subbuf_size)
+	{
+	}
+
+	extracted_subbuffer_registry(const extracted_subbuffer_registry&) = delete;
+	extracted_subbuffer_registry(extracted_subbuffer_registry&&) = delete;
+	extracted_subbuffer_registry& operator=(const extracted_subbuffer_registry&) = delete;
+	extracted_subbuffer_registry& operator=(extracted_subbuffer_registry&&) = delete;
+	~extracted_subbuffer_registry() = default;
+
+	/* Throws if the data overlaps the data of an extracted sub-buffer. */
+	void add(const std::uint64_t backend_subbuf_index,
+		 const std::uint64_t data_offset_from_file_start)
+	{
+		if (_overlaps(data_offset_from_file_start)) {
+			LTTNG_THROW_INVALID_ARGUMENT_ERROR(fmt::format(
+				"Data of backend sub-buffer {} overlaps a sub-buffer which was already extracted: offset_from_file_start={:#x}, subbuf_size={}",
+				backend_subbuf_index,
+				data_offset_from_file_start,
+				_subbuf_size));
+		}
+
+		_data_offsets_from_file_start.insert(data_offset_from_file_start);
+	}
+
+private:
+	bool _overlaps(const std::uint64_t data_offset_from_file_start) const noexcept
+	{
+		const auto next =
+			_data_offsets_from_file_start.lower_bound(data_offset_from_file_start);
+
+		if (next != _data_offsets_from_file_start.end() &&
+		    *next - data_offset_from_file_start < _subbuf_size) {
+			return true;
+		}
+
+		return next != _data_offsets_from_file_start.begin() &&
+			data_offset_from_file_start - *std::prev(next) < _subbuf_size;
+	}
+
+	const std::uint64_t _subbuf_size;
+	std::set<std::uint64_t> _data_offsets_from_file_start;
+};
+
 /* `produced_counter_at_subbuf_start` is `consumed` in lttng-ust's lib_ring_buffer_get_subbuf(). */
 bool copy_crash_subbuf(const crash_buffer& buffer,
 		       const ring_buffer_properties& properties,
 		       const lttng::output_stream_descriptor& fd_dest,
-		       uint64_t produced_counter_at_subbuf_start)
+		       uint64_t produced_counter_at_subbuf_start,
+		       extracted_subbuffer_registry& extracted_sbs)
 {
 	const auto& layout = buffer.layout();
 	const auto buf_size = properties.buf_size;
@@ -1444,6 +1495,16 @@ bool copy_crash_subbuf(const crash_buffer& buffer,
 		subbuffer_id_get_index(properties.extra_reader_subbuf,
 				       subbuf_id,
 				       static_cast<unsigned int>(properties.word_size));
+	const auto backend_subbuf_count =
+		properties.num_subbuf + (properties.extra_reader_subbuf ? 1 : 0);
+
+	if (backend_subbuf_index >= backend_subbuf_count) {
+		LTTNG_THROW_OUT_OF_RANGE(fmt::format(
+			"Writer sub-buffer refers to a backend sub-buffer which doesn't exist: backend_subbuf_index={}, backend_subbuf_count={}",
+			backend_subbuf_index,
+			backend_subbuf_count));
+	}
+
 	/* lttng-ust: `rpages`. */
 	const auto backend_pages_offset_from_file_start = buffer.read(
 		layout.array.sb, backend_subbuf_index, layout.field.sb_array_shmp_offset);
@@ -1463,6 +1524,9 @@ bool copy_crash_subbuf(const crash_buffer& buffer,
 				LTTNG_SOURCE_LOCATION()));
 		}
 	}();
+
+	extracted_sbs.add(backend_subbuf_index, subbuf.offset_from_file_start);
+
 	uint64_t packet_size;
 
 	if (committed_size == subbuf_size) {
@@ -1563,6 +1627,7 @@ bool copy_crash_data(const crash_buffer& buffer,
 	const auto subbuf_count =
 		(produced_size + properties.subbuf_size - 1) / properties.subbuf_size;
 	bool has_data = false;
+	extracted_subbuffer_registry extracted_sbs(properties.subbuf_size);
 
 	for (uint64_t i = 0; i < subbuf_count; i++) {
 		const auto produced_counter_at_subbuf_start =
@@ -1572,8 +1637,11 @@ bool copy_crash_data(const crash_buffer& buffer,
 		bool is_copied;
 
 		try {
-			is_copied = copy_crash_subbuf(
-				buffer, properties, fd_dest, produced_counter_at_subbuf_start);
+			is_copied = copy_crash_subbuf(buffer,
+						      properties,
+						      fd_dest,
+						      produced_counter_at_subbuf_start,
+						      extracted_sbs);
 		} catch (...) {
 			std::throw_with_nested(lttng::runtime_error(
 				fmt::format(
