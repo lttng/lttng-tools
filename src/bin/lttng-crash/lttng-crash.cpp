@@ -273,6 +273,13 @@ enum class word_length : unsigned int {
 	EIGHT_BYTES = 8,
 };
 
+std::uint64_t max_word_value(const word_length word_size) noexcept
+{
+	return word_size == word_length::FOUR_BYTES ? UINT32_MAX : UINT64_MAX;
+}
+
+constexpr std::uint64_t min_subbuf_size = 4096;
+
 class field_descriptor final {
 public:
 	explicit field_descriptor(lttng::c_string_view name,
@@ -536,6 +543,38 @@ private:
 				subbuf_size,
 				num_subbuf));
 		}
+
+		const auto word_size_bytes = static_cast<unsigned int>(word_size);
+
+		if (subbuf_size < min_subbuf_size) {
+			LTTNG_THROW_INVALID_ARGUMENT_ERROR(fmt::format(
+				"Sub-buffers are smaller than the smallest supported page size: subbuf_size={}, min_subbuf_size={}",
+				subbuf_size,
+				min_subbuf_size));
+		}
+
+		/*
+		 * The tracer tracks its position in the ring buffer with
+		 * free-running, word-sized counters of bytes. The counter must be large enough to
+		 * address the whole ring-buffer.
+		 */
+		if (buf_size > max_word_value(word_size)) {
+			LTTNG_THROW_INVALID_ARGUMENT_ERROR(fmt::format(
+				"Ring buffer is larger than what a word can address: buf_size={}, word_size={}",
+				buf_size,
+				word_size_bytes));
+		}
+
+		/*
+		 * With a reader sub-buffer (one more than writer sub-buffers), the sub-buffer index
+		 * is the lower half of a word. It must be able to identify all sub-buffers.
+		 */
+		if (extra_reader_subbuf && num_subbuf > SB_ID_INDEX_MASK(word_size_bytes)) {
+			LTTNG_THROW_INVALID_ARGUMENT_ERROR(fmt::format(
+				"Too many sub-buffers for the word size: num_subbuf={}, word_size={}",
+				num_subbuf,
+				word_size_bytes));
+		}
 	}
 };
 
@@ -573,6 +612,42 @@ private:
 					array->offset_from_file_start()));
 			}
 		}
+
+		/* Those fields are a `long`, an `unsigned long`, or an `ssize_t` in lttng-ust. */
+		for (const auto *const field : { &layout.field.prod_offset,
+						 &layout.field.consumed_offset,
+						 &layout.field.commit_hot_seq,
+						 &layout.field.buf_wsb_id,
+						 &layout.field.sb_array_shmp_offset,
+						 &layout.field.sb_backend_p_offset }) {
+			if (static_cast<unsigned int>(field->length()) !=
+			    static_cast<unsigned int>(properties.word_size)) {
+				LTTNG_THROW_INVALID_ARGUMENT_ERROR(fmt::format(
+					"Length of crash ABI header field `{}` isn't the word size: field_length={}, word_size={}",
+					field->name(),
+					static_cast<unsigned int>(field->length()),
+					static_cast<unsigned int>(properties.word_size)));
+			}
+		}
+
+		/* An element of an array contains the field which is read from it. */
+		const auto validate_element_field = [](const array_descriptor& array,
+						       const field_descriptor& field) {
+			if (array.stride() < field.offset_from_structure_start() +
+				    static_cast<std::uint64_t>(field.length())) {
+				LTTNG_THROW_INVALID_ARGUMENT_ERROR(fmt::format(
+					"Field `{}` doesn't fit in an element of crash ABI header array `{}`: field_offset_from_structure_start={:#x}, field_length={}, stride={}",
+					field.name(),
+					array.name(),
+					field.offset_from_structure_start(),
+					static_cast<unsigned int>(field.length()),
+					array.stride()));
+			}
+		};
+
+		validate_element_field(layout.array.commit_hot, layout.field.commit_hot_seq);
+		validate_element_field(layout.array.buf_wsb, layout.field.buf_wsb_id);
+		validate_element_field(layout.array.sb, layout.field.sb_array_shmp_offset);
 
 		if (properties.buf_size > mmap_length) {
 			LTTNG_THROW_INVALID_ARGUMENT_ERROR(fmt::format(
@@ -979,7 +1054,7 @@ bool is_valid_magic(const uint8_t *magic) noexcept
 
 std::uint64_t max_word_value(const ring_buffer_properties& properties) noexcept
 {
-	return properties.word_size == word_length::FOUR_BYTES ? UINT32_MAX : UINT64_MAX;
+	return max_word_value(properties.word_size);
 }
 
 /*
