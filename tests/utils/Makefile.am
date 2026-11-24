@@ -43,6 +43,11 @@ libtestutils_la_SOURCES = \
 	utils.cpp \
 	utils.h
 
+# When built with -fsanitize=thread, C programs (not C++) will fail to link properly
+# undefined reference to `__gxx_personality_v0'
+libtestutils_la_CXXFLAGS = $(AM_CXXFLAGS) -fno-sanitize=thread
+libtestutils_la_LDFLAGS = $(AM_LDFLAGS) -fno-sanitize=thread
+
 
 ## tap
 
