@@ -448,6 +448,12 @@ AC_ARG_ENABLE([sanitizers],
 	[enable_sanitizers=no]
 )
 
+AC_ARG_ENABLE([sanitizers-tsan],
+	[AS_HELP_STRING([--enable-sanitizers-tsan],[enable thread sanitizer [default=no]])],
+	[enable_sanitizers_tsan=$enableval],
+	[enable_sanitizers_tsan=no]
+)
+
 AC_ARG_ENABLE([test-java-agent-jul],
 	[AS_HELP_STRING([--enable-test-java-agent-jul],[enable the LTTng UST Java agent JUL tests [default=no]])],
 	[test_java_agent_jul=$enableval],
@@ -805,10 +811,74 @@ AX_CONFIG_FEATURE(
 	[HAVE_DIRFD], [This platform supports directory file descriptors.]
 )
 
+sanitizer_count=0
 AS_IF([test "x$enable_sanitizers" = "xyes"],
 	[
+		sanitizer_count=$((sanitizer_count + 1 ))
 		SANITIZER_CFLAGS="-fsanitize=address -fsanitize=undefined -fno-omit-frame-pointer"
 		SANITIZER_CXXFLAGS="$SANITIZER_CFLAGS"
+	],
+	[]
+)
+
+AC_LANG_PUSH([C])
+save_CFLAGS=$CFLAGS
+CFLAGS="$CFLAGS $URCU_CFLAGS -fsanitize=thread"
+save_LDFLAGS=$LDFLAGS
+LDFLAGS="$LDFLAGS -L$URCU_LIBDIR"
+
+AC_CHECK_PROG([LDD], [ldd], [yes])
+AC_CACHE_CHECK(
+	[if liburcu is linked with libtsan],
+	[lttngtools_cv_urcu_is_linked_with_libtsan],
+	[
+	AS_IF(
+		[test "x$LDD" == "xyes"],
+		[],
+		[AC_MSG_ERROR([ldd is required for this check])]
+	)
+	AS_IF(
+		[ldd ${URCU_LIBDIR}/liburcu.so | $GREP -q libtsan],
+		[lttngtools_cv_urcu_is_linked_with_libtsan=yes],
+		[lttngtools_cv_urcu_is_linked_with_libtsan=no]
+	)
+	]
+)
+
+AC_CACHE_CHECK(
+	[if liburcu has compiler atomic builtins enabled],
+	[lttngtools_cv_urcu_has_compiler_atomic_builtins],
+	[AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <urcu/config.h>
+
+#ifndef CONFIG_RCU_USE_ATOMIC_BUILTINS
+#error no CONFIG_RCU_USE_ATOMIC_BUILTINS
+#endif
+		]])],
+		[lttngtools_cv_urcu_has_compiler_atomic_builtins=yes], [lttngtools_cv_urcu_has_compiler_atomic_builtins=no])
+	]
+)
+
+CFLAGS="$save_CFLAGS"
+LDFLAGS="$save_LDFLAGS"
+AC_LANG_POP([C])
+
+AS_IF([test "x$enable_sanitizers_tsan" = "xyes"],
+	[
+		sanitizer_count=$((sanitizer_count + 1))
+		AS_IF([test "x$lttngtools_cv_urcu_has_compiler_atomic_builtins" = "xyes"], [], [AC_MSG_ERROR([liburcu must be configured with --enable-compiler-atomic-builtins to enable tsan])])
+		AS_IF([test "x$lttngtools_cv_urcu_is_linked_with_libtsan" = "xyes"], [], [AC_MSG_ERROR([liburcu must be linked with libtsan to enable tsan])])
+
+		SANITIZER_CFLAGS="-fsanitize=thread"
+		SANITIZER_CXXFLAGS="$SANITIZER_CFLAGS"
+		SANITIZER_LDFLAGS="-fsanitize=thread"
+	],
+	[]
+)
+
+AS_IF([test "$sanitizer_count" -gt "1"],
+	[
+		AC_MSG_ERROR([Only one sanitizer may be enabled at a time])
 	],
 	[]
 )
@@ -1381,7 +1451,7 @@ AM_CXXFLAGS="-fvisibility=hidden -fvisibility-inlines-hidden $OPT_CXXFLAGS $WARN
 AC_SUBST(AM_CXXFLAGS)
 
 # This is set even though it is empty, so Makefiles can do "AM_LDFLAGS += ...".
-AM_LDFLAGS=""
+AM_LDFLAGS="$SANITIZER_LDFLAGS"
 AC_SUBST(AM_LDFLAGS)
 
 # The order in which the include folders are searched is important.
@@ -1693,8 +1763,17 @@ AE_PPRINT_PROP_BOOL([Embed --help messages], $value, $AE_PPRINT_COLOR_SUBTITLE)
 test "x$api_doc" = xyes && value=1 || value=0
 AE_PPRINT_PROP_BOOL([liblttng-ctl HTML API documentation], $value, $AE_PPRINT_COLOR_SUBTITLE)
 
+AS_ECHO
+AE_PPRINT_SUBTITLE([Development])
+
+AE_PPRINT_SET_INDENT(1)
 test "x$enable_sanitizers" = "xyes" && value=1 || value=0
 AE_PPRINT_PROP_BOOL([Sanitizers], $value, $AE_PPRINT_COLOR_SUBTITLE)
+
+test "x$enable_sanitizers_tsan" = "xyes" && value=1 || value=0
+AE_PPRINT_PROP_BOOL([Thread Sanitizer], $value, $AE_PPRINT_COLOR_SUBTITLE)
+
+AE_PPRINT_SET_INDENT(0)
 
 AE_PPRINT_SET_INDENT(1)
 
