@@ -6,12 +6,16 @@
  *
  */
 
+#include "directory-stream.hpp"
+
 #include <common/binary-view.hpp>
 #include <common/common.hpp>
+#include <common/compat/directory-handle.hpp>
 #include <common/compat/endian.hpp>
 #include <common/exception.hpp>
 #include <common/file-descriptor.hpp>
 #include <common/format.hpp>
+#include <common/make-unique-wrapper.hpp>
 #include <common/math.hpp>
 #include <common/scope-exit.hpp>
 #include <common/spawn-viewer.hpp>
@@ -33,6 +37,7 @@
 #include <getopt.h>
 #include <inttypes.h>
 #include <limits>
+#include <memory>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -44,11 +49,14 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <unordered_set>
 #include <vector>
 #include <version-git.hpp>
 #include <version.hpp>
 
 static_assert(sizeof(off_t) >= sizeof(std::uint64_t), "`off_t` must be at least 64-bit");
+
+constexpr auto max_input_directory_depth = 32U;
 
 #define RB_CRASH_DUMP_ABI_LEN 32
 
@@ -67,6 +75,8 @@ static_assert(sizeof(off_t) >= sizeof(std::uint64_t), "`off_t` must be at least 
 			0x7B ^ 0xFF, 0xF1 ^ 0xFF, 0x77 ^ 0xFF, 0xBF ^ 0xFF, 0x17 ^ 0xFF,      \
 			0x7B ^ 0xFF, 0xF1 ^ 0xFF, 0x77 ^ 0xFF, 0xBF ^ 0xFF, 0x17 ^ 0xFF,      \
 	}
+
+namespace lc = lttng::crash;
 
 namespace {
 const char *help_msg =
@@ -826,37 +836,68 @@ void copy_file_range(const lttng::output_stream_descriptor& destination_fd,
 	}
 }
 
-void copy_file(const std::string& destination_path, const std::string& source_path)
-{
-	DBG_FMT("Copying metadata file: source_path=`{}`, destination_path=`{}`",
-		source_path,
-		destination_path);
+using directory_handle =
+	decltype(lttng::make_unique_wrapper<lttng_directory_handle, lttng_directory_handle_put>());
 
-	const auto raw_source_fd = open(source_path.c_str(), O_RDONLY);
+/*
+ * Opens the directory `name` of `parent` without logging, since a message of
+ * the directory handle utility would only carry `name`. Returns `nullptr` and
+ * sets `errno` on error.
+ */
+directory_handle open_subdirectory(const lttng_directory_handle& parent,
+				   const std::string& name) noexcept
+{
+	const auto fd = lttng_directory_handle_open_file(
+		&parent, name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+	if (fd < 0) {
+		return nullptr;
+	}
+
+	directory_handle handle(lttng_directory_handle_create_from_dirfd(fd));
+	if (!handle) {
+		/* The handle only owns the descriptor once it's created. */
+		const auto creation_errno = errno;
+
+		(void) close(fd);
+		errno = creation_errno;
+	}
+
+	return handle;
+}
+
+/* Copies the metadata file of `input_directory` to `output_directory`. */
+void copy_metadata_file(const lttng_directory_handle& output_directory,
+			const lttng_directory_handle& input_directory)
+{
+	static const char *const file_name = "metadata";
+	const auto raw_source_fd = lttng_directory_handle_open_file(
+		&input_directory, file_name, O_RDONLY | O_CLOEXEC, 0);
 	if (raw_source_fd < 0) {
-		LTTNG_THROW_POSIX(fmt::format("Failed to open `{}` for reading", source_path));
+		LTTNG_THROW_POSIX("Failed to open the metadata file for reading");
 	}
 
 	const lttng::input_stream_descriptor source_fd(raw_source_fd);
 
-	const auto raw_destination_fd = open(destination_path.c_str(),
-					     O_RDWR | O_CREAT | O_EXCL,
-					     S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
+	const auto raw_destination_fd =
+		lttng_directory_handle_open_file(&output_directory,
+						 file_name,
+						 O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
+						 S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
 	if (raw_destination_fd < 0) {
-		LTTNG_THROW_POSIX(fmt::format("Failed to open `{}` for writing", destination_path));
+		LTTNG_THROW_POSIX("Failed to create the output metadata file");
 	}
 
 	const lttng::output_stream_descriptor destination_fd(raw_destination_fd);
 
-	auto remove_destination_file = lttng::make_scope_exit([&destination_path]() noexcept {
-		if (unlink(destination_path.c_str())) {
-			PERROR("Failed to remove '%s'", destination_path.c_str());
+	auto remove_destination_file = lttng::make_scope_exit([&output_directory]() noexcept {
+		if (lttng_directory_handle_unlink_file(&output_directory, file_name)) {
+			PERROR("Failed to remove the output metadata file");
 		}
 	});
 
 	struct stat source_stat;
 	if (fstat(source_fd.fd(), &source_stat)) {
-		LTTNG_THROW_POSIX(fmt::format("Failed to get the size of `{}`", source_path));
+		LTTNG_THROW_POSIX("Failed to get the size of the metadata file");
 	}
 
 	copy_file_range(
@@ -1476,23 +1517,32 @@ bool copy_crash_data(const crash_buffer& buffer,
 	return has_data;
 }
 
-int extract_file(int output_dir_fd,
-		 const char *output_file,
-		 int input_dir_fd,
-		 const lttng::c_string_view input_dir_path,
-		 const char *input_file)
+enum class extract_file_status {
+	EXTRACTED,
+	NOT_A_BUFFER_FILE,
+	NO_DATA,
+	ERROR,
+};
+
+/*
+ * Extracts the buffer file `file_name` of `input_directory` to a file of the
+ * same name in `output_directory`.
+ */
+extract_file_status extract_file(const lttng_directory_handle& output_directory,
+				 const lttng_directory_handle& input_directory,
+				 const std::string& file_name,
+				 const std::string& input_file_path)
 {
-	DBG("Extract file '%s'", input_file);
-
-	const auto raw_fd_src = openat(input_dir_fd, input_file, O_RDONLY);
-	if (raw_fd_src < 0) {
-		PERROR("Error opening '%s' for reading", input_file);
-		return -1;
-	}
-
-	lttng::input_stream_descriptor fd_src(raw_fd_src);
+	DBG("Extract file '%s'", input_file_path.c_str());
 
 	try {
+		const auto raw_fd_src = lttng_directory_handle_open_file(
+			&input_directory, file_name.c_str(), O_RDONLY | O_CLOEXEC, 0);
+		if (raw_fd_src < 0) {
+			LTTNG_THROW_POSIX("Failed to open the file for reading");
+		}
+
+		lttng::input_stream_descriptor fd_src(raw_fd_src);
 		const auto header = [&fd_src]() {
 			try {
 				return decode_crash_header(fd_src);
@@ -1503,200 +1553,257 @@ int extract_file(int output_dir_fd,
 			}
 		}();
 		if (!header) {
-			return 1;
+			return extract_file_status::NOT_A_BUFFER_FILE;
 		}
 
 		const crash_buffer buffer(std::move(fd_src), header->layout, header->mmap_length);
 
-		const auto raw_fd_dest = openat(output_dir_fd,
-						output_file,
-						O_RDWR | O_CREAT | O_EXCL,
-						S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
+		const auto raw_fd_dest =
+			lttng_directory_handle_open_file(&output_directory,
+							 file_name.c_str(),
+							 O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
+							 S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
 		if (raw_fd_dest < 0) {
-			PERROR("Error opening '%s' for writing", output_file);
-			return -1;
+			LTTNG_THROW_POSIX("Failed to create the output file");
 		}
 
 		const lttng::output_stream_descriptor fd_dest(raw_fd_dest);
 
-		auto remove_output_file =
-			lttng::make_scope_exit([output_dir_fd, output_file]() noexcept {
-				if (unlinkat(output_dir_fd, output_file, 0)) {
-					PERROR("Failed to remove output file '%s'", output_file);
+		auto remove_output_file = lttng::make_scope_exit(
+			[&output_directory, &file_name, &input_file_path]() noexcept {
+				if (lttng_directory_handle_unlink_file(&output_directory,
+								       file_name.c_str())) {
+					PERROR("Failed to remove the output file of '%s'",
+					       input_file_path.c_str());
 				}
 			});
 
 		if (!copy_crash_data(buffer, header->properties, fd_dest)) {
-			return -ENODATA;
+			return extract_file_status::NO_DATA;
 		}
 
 		remove_output_file.disarm();
-		return 0;
+		return extract_file_status::EXTRACTED;
 	} catch (const std::exception& ex) {
-		log_error_with_causes(
-			ex, "Failed to extract buffer file `{}/{}`", input_dir_path, input_file);
-		return -1;
+		log_error_with_causes(ex, "Failed to extract buffer file `{}`", input_file_path);
+		return extract_file_status::ERROR;
 	}
 }
 
-int extract_all_files(const char *output_path, const char *input_path)
+/*
+ * Extracts the trace of `input_directory` to `output_directory`. `input_path`
+ * is only used in messages.
+ */
+int extract_one_trace(const lttng_directory_handle& output_directory,
+		      const lttng_directory_handle& input_directory,
+		      const std::string& input_path)
 {
-	DIR *const input_dir = opendir(input_path);
-	if (!input_dir) {
-		PERROR("Cannot open '%s' path", input_path);
-		return -1;
-	}
-
-	const auto close_input_dir = lttng::make_scope_exit([input_dir, input_path]() noexcept {
-		if (closedir(input_dir)) {
-			PERROR("Failed to close directory '%s'", input_path);
-		}
-	});
-
-	const auto input_dir_fd = dirfd(input_dir);
-	if (input_dir_fd < 0) {
-		PERROR("Failed to get the file descriptor of directory '%s'", input_path);
-		return -1;
-	}
-
-	DIR *const output_dir = opendir(output_path);
-	if (!output_dir) {
-		PERROR("Cannot open '%s' path", output_path);
-		return -1;
-	}
-
-	const auto close_output_dir = lttng::make_scope_exit([output_dir, output_path]() noexcept {
-		if (closedir(output_dir)) {
-			PERROR("Failed to close directory '%s'", output_path);
-		}
-	});
-
-	const auto output_dir_fd = dirfd(output_dir);
-	if (output_dir_fd < 0) {
-		PERROR("Failed to get the file descriptor of directory '%s'", output_path);
-		return -1;
-	}
-
-	bool has_error = false;
-
-	for (;;) {
-		/* readdir() returns `nullptr` both at the end and on error. */
-		errno = 0;
-		const auto *const entry = readdir(input_dir);
-		if (!entry) {
-			if (errno != 0) {
-				PERROR("Failed to read directory '%s'", input_path);
-				has_error = true;
-			}
-
-			break;
-		}
-
-		const lttng::c_string_view file_name(entry->d_name);
-
-		if (file_name == "." || file_name == ".." || file_name == "metadata") {
-			continue;
-		}
-
-		const auto extract_ret =
-			extract_file(output_dir_fd, file_name, input_dir_fd, input_path, file_name);
-		if (extract_ret == -ENODATA) {
-			DBG("No data in file '%s', skipping", entry->d_name);
-		} else if (extract_ret < 0) {
-			has_error = true;
-		} else if (extract_ret > 0) {
-			DBG("Skipping file '%s'", entry->d_name);
-		}
-	}
-
-	return has_error ? -1 : 0;
-}
-
-int extract_one_trace(const char *output_path, const char *input_path)
-{
-	DBG("Extract crash trace '%s' into '%s'", input_path, output_path);
+	DBG("Extract crash trace '%s'", input_path.c_str());
 
 	try {
-		copy_file(fmt::format("{}/metadata", output_path),
-			  fmt::format("{}/metadata", input_path));
+		copy_metadata_file(output_directory, input_directory);
 	} catch (const std::exception& ex) {
 		log_error_with_causes(ex, "Failed to copy the metadata file of `{}`", input_path);
 		return -1;
 	}
 
-	/* Extract each other file that has expected header */
-	return extract_all_files(output_path, input_path);
-}
+	bool has_error = false;
 
-int extract_trace_recursive(const std::string& output_path, const std::string& input_path)
-{
-	DIR *const dir = opendir(input_path.c_str());
-	if (!dir) {
-		PERROR("Cannot open '%s' path", input_path.c_str());
-		return -1;
-	}
+	try {
+		/* extract_trace_recursive() already warned about the entries it couldn't stat. */
+		lc::directory_stream entries(input_directory,
+					     [](const lttng_directory_handle&,
+						lttng::c_string_view,
+						const lttng::posix_error&) {});
 
-	const auto close_dir = lttng::make_scope_exit([dir]() noexcept {
-		if (closedir(dir)) {
-			PERROR("closedir");
-		}
-	});
-
-	int has_warning = 0;
-
-	for (;;) {
-		/* readdir() returns `nullptr` both at the end and on error. */
-		errno = 0;
-		const auto *const entry = readdir(dir);
-		if (!entry) {
-			if (errno != 0) {
-				PERROR("Failed to read directory '%s'", input_path.c_str());
-				has_warning = true;
-			}
-
-			break;
-		}
-
-		const lttng::c_string_view entry_name(entry->d_name);
-
-		if (entry_name == "." || entry_name == "..") {
-			continue;
-		}
-
-		const auto entry_input_path = fmt::format("{}/{}", input_path, entry_name);
-		struct stat st;
-
-		if (stat(entry_input_path.c_str(), &st)) {
-			PERROR("Failed to stat '%s'", entry_input_path.c_str());
-			has_warning = true;
-			continue;
-		}
-
-		if (S_ISDIR(st.st_mode)) {
-			const auto entry_output_path =
-				fmt::format("{}/{}", output_path, entry_name);
-
-			if (mkdir(entry_output_path.c_str(), S_IRWXU | S_IRWXG)) {
-				PERROR("Failed to create directory '%s'",
-				       entry_output_path.c_str());
-				has_warning = true;
+		/* Extract each other regular file that has the expected header. */
+		for (const auto& entry : entries) {
+			if (entry.type != lc::entry_type::REGULAR_FILE ||
+			    entry.name == "metadata") {
 				continue;
 			}
 
-			if (extract_trace_recursive(entry_output_path, entry_input_path)) {
-				has_warning = true;
-			}
-		} else if (S_ISREG(st.st_mode)) {
-			if (entry_name == "metadata") {
-				if (extract_one_trace(output_path.c_str(), input_path.c_str())) {
-					/* extract_one_trace() logged the errors. */
-					has_warning = true;
-				}
+			const auto file_path = fmt::format("{}/{}", input_path, entry.name);
+			switch (extract_file(
+				output_directory, input_directory, entry.name, file_path)) {
+			case extract_file_status::EXTRACTED:
+				break;
+			case extract_file_status::NOT_A_BUFFER_FILE:
+				DBG("Skipping file '%s'", file_path.c_str());
+				break;
+			case extract_file_status::NO_DATA:
+				DBG("No data in file '%s', skipping", file_path.c_str());
+				break;
+			case extract_file_status::ERROR:
+				has_error = true;
+				break;
 			}
 		}
+	} catch (const std::exception& ex) {
+		log_error_with_causes(ex, "Failed to read directory `{}`", input_path);
+		has_error = true;
+	}
+
+	return has_error ? -1 : 0;
+}
+
+/* Directories of the input tree which the traversal visited or is visiting. */
+using visited_directory_set = std::unordered_set<lc::file_identity, lc::file_identity::hasher>;
+
+int extract_trace_recursive(const lttng_directory_handle& output_directory,
+			    const lttng_directory_handle& input_directory,
+			    const std::string& input_path,
+			    unsigned int input_directory_depth,
+			    visited_directory_set& visited_directories);
+
+/*
+ * Extracts the traces found under the subdirectory `entry` of `input_directory`
+ * to a directory of the same name in `output_directory`. `input_path` is only
+ * used in messages.
+ *
+ * Returns 0 if everything was extracted or the subdirectory was skipped
+ * because it was already visited, and 1 otherwise.
+ */
+int extract_subdirectory(const lttng_directory_handle& output_directory,
+			 const lttng_directory_handle& input_directory,
+			 const lc::directory_entry& entry,
+			 const std::string& input_path,
+			 const unsigned int input_directory_depth,
+			 visited_directory_set& visited_directories)
+{
+	const auto entry_input_path = fmt::format("{}/{}", input_path, entry.name);
+
+	/*
+	 * Symbolic links can lead to an ancestor or to a directory reachable
+	 * through several paths.
+	 */
+	if (visited_directories.count(entry.identity) != 0) {
+		WARN("Skipping directory '%s': already visited", entry_input_path.c_str());
+		return 0;
+	}
+
+	const auto entry_depth = input_directory_depth + 1;
+
+	if (entry_depth > max_input_directory_depth) {
+		ERR("Skipping directory '%s': nested more than %u levels deep",
+		    entry_input_path.c_str(),
+		    max_input_directory_depth);
+		return 1;
+	}
+
+	const auto entry_input_directory = open_subdirectory(input_directory, entry.name);
+	if (!entry_input_directory) {
+		PERROR("Cannot open '%s' path", entry_input_path.c_str());
+		return 1;
+	}
+
+	if (lttng_directory_handle_create_subdirectory(
+		    &output_directory, entry.name.c_str(), S_IRWXU | S_IRWXG)) {
+		PERROR("Failed to create the output directory of '%s'", entry_input_path.c_str());
+		return 1;
+	}
+
+	const auto entry_output_directory = open_subdirectory(output_directory, entry.name);
+	if (!entry_output_directory) {
+		PERROR("Failed to open the output directory of '%s'", entry_input_path.c_str());
+		return 1;
+	}
+
+	visited_directories.insert(entry.identity);
+	return extract_trace_recursive(*entry_output_directory,
+				       *entry_input_directory,
+				       entry_input_path,
+				       entry_depth,
+				       visited_directories);
+}
+
+/*
+ * Extracts the traces found under `input_directory` to `output_directory`,
+ * mirroring the hierarchy of the input.
+ *
+ * `input_directory_depth` is 0 for the directory the traversal starts from.
+ */
+int extract_trace_recursive(const lttng_directory_handle& output_directory,
+			    const lttng_directory_handle& input_directory,
+			    const std::string& input_path,
+			    const unsigned int input_directory_depth,
+			    visited_directory_set& visited_directories)
+{
+	auto has_warning = false;
+	auto has_metadata_file = false;
+
+	try {
+		lc::directory_stream entries(input_directory,
+					     [&has_warning,
+					      &input_path](const lttng_directory_handle&,
+							   const lttng::c_string_view entry_name,
+							   const lttng::posix_error& error) {
+						     WARN_FMT("Skipping `{}/{}`: {}",
+							      input_path,
+							      entry_name,
+							      error.what());
+						     has_warning = true;
+					     });
+
+		for (const auto& entry : entries) {
+			if (entry.type == lc::entry_type::REGULAR_FILE &&
+			    entry.name == "metadata") {
+				has_metadata_file = true;
+			} else if (entry.type == lc::entry_type::DIRECTORY &&
+				   extract_subdirectory(output_directory,
+							input_directory,
+							entry,
+							input_path,
+							input_directory_depth,
+							visited_directories)) {
+				has_warning = true;
+			}
+		}
+	} catch (const std::exception& ex) {
+		log_error_with_causes(ex, "Failed to read directory `{}`", input_path);
+		has_warning = true;
+	}
+
+	if (has_metadata_file && extract_one_trace(output_directory, input_directory, input_path)) {
+		/* extract_one_trace() logged the errors. */
+		has_warning = true;
 	}
 
 	return has_warning ? 1 : 0;
+}
+
+/*
+ * Extracts the traces found under `input_path` to the existing directory
+ * `output_path`.
+ *
+ * Returns a negative value if nothing could be extracted, and a positive one
+ * if some of the input couldn't be extracted.
+ */
+int extract_traces(const lttng::c_string_view output_path, const lttng::c_string_view input_path)
+{
+	const directory_handle input_directory(lttng_directory_handle_create(input_path.data()));
+	if (!input_directory) {
+		ERR("Cannot open '%s' path", input_path.data());
+		return -1;
+	}
+
+	struct stat input_directory_stat;
+	if (fstat(lttng_directory_handle_get_dirfd(input_directory.get()), &input_directory_stat)) {
+		PERROR("Failed to stat '%s'", input_path.data());
+		return -1;
+	}
+
+	const directory_handle output_directory(lttng_directory_handle_create(output_path.data()));
+	if (!output_directory) {
+		ERR("Cannot open '%s' path", output_path.data());
+		return -1;
+	}
+
+	visited_directory_set visited_directories{ { input_directory_stat.st_dev,
+						     input_directory_stat.st_ino } };
+
+	return extract_trace_recursive(
+		*output_directory, *input_directory, input_path.data(), 0, visited_directories);
 }
 
 int delete_dir_recursive(const std::string& path)
@@ -1875,7 +1982,7 @@ bool run(int argc, char *argv[])
 	int extract_ret;
 
 	try {
-		extract_ret = extract_trace_recursive(output_path, the_input_path);
+		extract_ret = extract_traces(output_path, the_input_path);
 	} catch (const std::exception& ex) {
 		log_error_with_causes(ex, "Failed to extract `{}`", the_input_path);
 		return false;
