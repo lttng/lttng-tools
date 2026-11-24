@@ -442,6 +442,12 @@ AC_ARG_WITH([lttng-system-rundir],
 	[LTTNG_SYSTEM_RUNDIR="/var/run/lttng"])
 AC_SUBST([LTTNG_SYSTEM_RUNDIR])
 
+AC_ARG_ENABLE([sanitizers],
+	[AS_HELP_STRING([--enable-sanitizers],[enable sanitizers [default=no]])],
+	[enable_sanitizers=$enableval],
+	[enable_sanitizers=no]
+)
+
 AC_ARG_ENABLE([test-java-agent-jul],
 	[AS_HELP_STRING([--enable-test-java-agent-jul],[enable the LTTng UST Java agent JUL tests [default=no]])],
 	[test_java_agent_jul=$enableval],
@@ -797,6 +803,14 @@ AS_IF([test "x$ac_cv_func_dirfd" = "xyes"],
 AX_CONFIG_FEATURE(
 	[dirfd], [Use directory file descriptors],
 	[HAVE_DIRFD], [This platform supports directory file descriptors.]
+)
+
+AS_IF([test "x$enable_sanitizers" = "xyes"],
+	[
+		SANITIZER_CFLAGS="-fsanitize=address -fsanitize=undefined -fno-omit-frame-pointer"
+		SANITIZER_CXXFLAGS="$SANITIZER_CFLAGS"
+	],
+	[]
 )
 
 AM_CONDITIONAL([TEST_JAVA_JUL_AGENT], [test "x$test_java_agent_jul" = "xyes"])
@@ -1360,10 +1374,10 @@ AM_CONDITIONAL([BUILD_LIB_SESSIOND_COMM], [test x$build_lib_sessiond_comm = xyes
 AM_CONDITIONAL([BUILD_LIB_TESTPOINT], [test x$build_lib_testpoint = xyes])
 AM_CONDITIONAL([BUILD_LIB_UST_CONSUMER], [test x$build_lib_ust_consumer = xyes])
 
-AM_CFLAGS="-fvisibility=hidden $OPT_CFLAGS $WARN_CFLAGS $PTHREAD_CFLAGS"
+AM_CFLAGS="-fvisibility=hidden $OPT_CFLAGS $WARN_CFLAGS $PTHREAD_CFLAGS $SANITIZER_CFLAGS"
 AC_SUBST(AM_CFLAGS)
 
-AM_CXXFLAGS="-fvisibility=hidden -fvisibility-inlines-hidden $OPT_CXXFLAGS $WARN_CXXFLAGS $PTHREAD_CFLAGS"
+AM_CXXFLAGS="-fvisibility=hidden -fvisibility-inlines-hidden $OPT_CXXFLAGS $WARN_CXXFLAGS $PTHREAD_CFLAGS $SANITIZER_CXXFLAGS"
 AC_SUBST(AM_CXXFLAGS)
 
 # This is set even though it is empty, so Makefiles can do "AM_LDFLAGS += ...".
@@ -1678,6 +1692,9 @@ AE_PPRINT_PROP_BOOL([Embed --help messages], $value, $AE_PPRINT_COLOR_SUBTITLE)
 
 test "x$api_doc" = xyes && value=1 || value=0
 AE_PPRINT_PROP_BOOL([liblttng-ctl HTML API documentation], $value, $AE_PPRINT_COLOR_SUBTITLE)
+
+test "x$enable_sanitizers" = "xyes" && value=1 || value=0
+AE_PPRINT_PROP_BOOL([Sanitizers], $value, $AE_PPRINT_COLOR_SUBTITLE)
 
 AE_PPRINT_SET_INDENT(1)
 
