@@ -9,6 +9,7 @@ parsing files that look like ringbuffers.
 """
 
 import copy
+import json
 import logging
 import pathlib
 import sys
@@ -21,6 +22,7 @@ test_utils_import_path = pathlib.Path(__file__).absolute().parents[3] / "utils"
 sys.path.insert(0, str(test_utils_import_path))
 
 import lttngtest
+import bt2
 
 
 normand_import_path = (
@@ -30,8 +32,148 @@ sys.path.insert(0, str(normand_import_path))
 
 import normand
 
+SUBBUF_SIZE = 256
 # The size is arbitrary, it can be anything >= 8.
+# The template writes one word at the start of each array element, so any
+# element size of at least 8 bytes works.
 ARRAY_ELEMENT_SIZE = 16
+BACKEND_PAGES_OFFSET = 512
+SUBBUF_DATA_OFFSET = 1024
+FILE_SIZE = 2304
+PACKET_HEADER_SIZE = 20
+# Trace which lttng-crash extracts in the output directory itself.
+OUTPUT_DIR_TRACE = "."
+
+
+def get_metadata_str(byte_order: str = "little") -> str:
+    def uint_field_class(length: int, *roles: str) -> Dict[str, Any]:
+        field_class: Dict[str, Any] = {
+            "type": "fixed-length-unsigned-integer",
+            "length": length,
+            "byte-order": "{}-endian".format(byte_order),
+            "alignment": 8,
+        }
+
+        if roles:
+            field_class["roles"] = list(roles)
+
+        return field_class
+
+    def struct_field_class(*members: Any) -> Dict[str, Any]:
+        return {
+            "type": "structure",
+            "member-classes": [
+                {"name": name, "field-class": field_class}
+                for name, field_class in members
+            ],
+        }
+
+    fragments = [
+        {"type": "preamble", "version": 2},
+        {
+            "type": "trace-class",
+            "packet-header-field-class": struct_field_class(
+                ("magic", uint_field_class(32, "packet-magic-number"))
+            ),
+        },
+        {
+            "type": "data-stream-class",
+            "packet-context-field-class": struct_field_class(
+                ("content_size", uint_field_class(64, "packet-content-length")),
+                ("packet_size", uint_field_class(64, "packet-total-length")),
+            ),
+            "event-record-header-field-class": struct_field_class(
+                ("id", uint_field_class(8, "event-record-class-id"))
+            ),
+        },
+        {
+            "type": "event-record-class",
+            "name": "ev",
+            "payload-field-class": struct_field_class(("value", uint_field_class(8))),
+        },
+    ]
+
+    return "".join("\x1e" + json.dumps(fragment) for fragment in fragments)
+
+
+def make_packet(
+    event_value: int,
+    is_closed: bool = True,
+    packet_size: int = SUBBUF_SIZE,
+    event_count: int = 10,
+) -> Dict[str, int]:
+    """
+    Returns the description of a packet, which the `packet` macro of
+    ringbuffer_data.normand generates, with `event_count` events which
+    carry `event_value`.
+
+    The commit count of an open packet is its content size in bytes,
+    that is `PACKET_HEADER_SIZE + 2 * event_count`.
+    """
+    return {
+        "event_value": event_value,
+        "event_count": event_count,
+        "is_closed": int(is_closed),
+        "packet_size": packet_size,
+    }
+
+
+def extractable_buffer_changes(
+    packets: Optional[Dict[int, Dict[str, int]]] = None,
+    commit_counts: Optional[List[int]] = None,
+    sub_buffer_ids: Optional[List[int]] = None,
+) -> Dict[str, Any]:
+    """
+    Returns the changes to the default buffer file which make it a ring
+    buffer of which lttng-crash extracts the sub-buffer between the
+    consumed counter (0) and the produced counter (`SUBBUF_SIZE`).
+
+    `packets` maps a backend sub-buffer index to the packet of its data
+    area (by default, a full packet of ten events in backend
+    sub-buffer 0). `commit_counts` and `sub_buffer_ids` are, for each
+    writer sub-buffer, its commit count and the ID of the backend
+    sub-buffer it owns.
+
+    The events of backend sub-buffer N all carry the value N.
+    """
+    if packets is None:
+        packets = {0: make_packet(0)}
+
+    return {
+        # Auto-calculate in normand
+        "prod_offset": None,
+        "consumed_offset": None,
+        "consumed": 0,
+        "produced": SUBBUF_SIZE,
+        # Offsets from the start of a packet, see make_packet().
+        "content_size": 4,
+        "packet_size": 12,
+        "commit_counts": commit_counts or [SUBBUF_SIZE, 0, 0, 0],
+        "sub_buffer_ids": sub_buffer_ids or [0, 1, 2, 3],
+        # Backend sub-buffer N has backend pages structure N, which gives
+        # the offset of data area N.
+        "backend_pages_offsets": [
+            BACKEND_PAGES_OFFSET + ARRAY_ELEMENT_SIZE * i for i in range(5)
+        ],
+        "sub_buffer_data_offsets": [
+            SUBBUF_DATA_OFFSET + SUBBUF_SIZE * i for i in range(5)
+        ],
+        "packets": packets,
+    }
+
+
+def read_event_values(trace_dir: pathlib.Path) -> List[int]:
+    # An explicit `ctf.fs` component only reads the trace of `trace_dir`,
+    # whereas a path makes bt2 discover the traces of its subdirectories too.
+    spec = bt2.ComponentSpec.from_named_plugin_and_component_class(
+        "ctf", "fs", {"inputs": [str(trace_dir)]}
+    )
+
+    return [
+        int(msg.event.payload_field["value"])
+        for msg in bt2.TraceCollectionMessageIterator(spec)
+        if type(msg) is bt2._EventMessageConst
+    ]
 
 
 def get_abi_str(major: int, minor: int) -> str:
@@ -128,6 +270,9 @@ class Vars(dict):
                 "backend_pages_offsets": [],
                 # Values of the `p` member of each backend pages structure.
                 "sub_buffer_data_offsets": [],
+                # Packet of a data area, by backend sub-buffer index (see
+                # make_packet()).
+                "packets": {},
                 # `(offset, value)` 64-bit words of a data area, by backend
                 # sub-buffer index.
                 "sub_buffer_words": {},
@@ -145,12 +290,16 @@ class Case:
         truncate_to: Optional[int] = None,
         expected_returncode: int = 0,
         expected_output_files: List[str] = ["metadata"],
+        expected_event_values: Optional[Dict[str, List[int]]] = None,
     ):
         self.description = description
         self.changes = changes
         self.truncate_to = truncate_to
         self.expected_returncode = expected_returncode
         self.expected_output_files = expected_output_files
+        # Values of the events of each extracted trace, in order, by trace
+        # directory relative to the output directory.
+        self.expected_event_values = expected_event_values or {}
 
     def setup(self, input_dir: pathlib.Path, output_dir: pathlib.Path):
         abi_vars = Vars(self.changes)
@@ -165,10 +314,10 @@ class Case:
         # The metadata file is copied as is.
         metadata_file = input_dir / "metadata"
         data_file = input_dir / "data"
-        with open(str(metadata_file), "wb") as f:
+        with open(str(metadata_file), "w") as f:
             # In lttng-tools <= 2.16, the file must be at least 32 bytes
             # or lttng-crash will always exit with non-zero exit code
-            f.truncate(32)
+            f.write(get_metadata_str())
 
         logging.debug(abi_str)
         logging.debug(abi_vars)
@@ -247,6 +396,15 @@ def test(
     ), "Returncode {} doesn't match expectation: {}".format(
         p.returncode, test_case.expected_returncode
     )
+
+    # bt2 raises when it can't decode a trace, which fails the case.
+    for trace_dir, expected_values in test_case.expected_event_values.items():
+        values = read_event_values(output_dir / trace_dir)
+        assert (
+            values == expected_values
+        ), "Event values {} of trace '{}' don't match expectation: {}".format(
+            values, trace_dir, expected_values
+        )
 
 
 if __name__ == "__main__":
@@ -441,9 +599,8 @@ if __name__ == "__main__":
             # At _backend_pages
             "backend_pages_offsets": [512],
             "sub_buffer_data_offsets": [1024],
-            # Set the data for subbuffer 0 to `[p_offset]` (offset of the
-            # start of the subbuffer data including headers from the start
-            # of the file).
+            # Packet size field (offset 0 of data area 0) of 1024 bits,
+            # that is 128 bytes.
             "sub_buffer_words": {0: [(0, 1024)]},
         },
     }
@@ -503,13 +660,54 @@ if __name__ == "__main__":
                 **{
                     "packet_size": 8,
                     "sub_buffer_words": {
-                        # (p_offset) + (packet_size_in_bytes * CHAR_BIT)
+                        # Packet size field (now at offset 8) of 0xf00 bits,
+                        # that is 480 bytes, more than the sub-buffer.
                         0: [(0, 1024), (8, 0x0F00)]
                     },
                 },
             },
             expected_returncode=1,
         )
+    )
+
+    # The events of the extracted trace show that the right data is copied.
+    open_packet = make_packet(0, is_closed=False)
+    open_packet_commit_count = PACKET_HEADER_SIZE + 2 * 10
+    partial_sub_buffer_changes = extractable_buffer_changes(
+        packets={0: open_packet},
+        commit_counts=[open_packet_commit_count, 0, 0, 0],
+    )
+    per_abi_tests.extend(
+        [
+            Case(
+                "Full sub-buffer is extracted",
+                changes=extractable_buffer_changes(),
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+            ),
+            Case(
+                "Full sub-buffer is extracted up to its packet size",
+                changes=extractable_buffer_changes(
+                    packets={0: make_packet(0, packet_size=128)}
+                ),
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+            ),
+            Case(
+                "Partial sub-buffer is extracted and its packet sizes are patched",
+                changes=partial_sub_buffer_changes,
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+            ),
+            Case(
+                "Committed size which doesn't fit in the content size field fails",
+                changes={
+                    **partial_sub_buffer_changes,
+                    **{"length_content_size": 1},
+                },
+                expected_returncode=1,
+            ),
+        ]
     )
 
     for per_abi_test_case in per_abi_tests:
