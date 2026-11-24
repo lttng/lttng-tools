@@ -448,6 +448,12 @@ AC_ARG_ENABLE([sanitizers],
 	[enable_sanitizers=no]
 )
 
+AC_ARG_ENABLE([sanitizers-msan],
+	[AS_HELP_STRING([--enable-sanitizers-msan],[enable memory sanitizer [default=no]])],
+	[enable_sanitizers_msan=$enableval],
+	[enable_sanitizers_msan=no]
+)
+
 AC_ARG_ENABLE([sanitizers-tsan],
 	[AS_HELP_STRING([--enable-sanitizers-tsan],[enable thread sanitizer [default=no]])],
 	[enable_sanitizers_tsan=$enableval],
@@ -817,6 +823,18 @@ AS_IF([test "x$enable_sanitizers" = "xyes"],
 		sanitizer_count=$((sanitizer_count + 1 ))
 		SANITIZER_CFLAGS="-fsanitize=address -fsanitize=undefined -fno-omit-frame-pointer"
 		SANITIZER_CXXFLAGS="$SANITIZER_CFLAGS"
+	],
+	[]
+)
+
+AX_CHECK_COMPILE_FLAG([-fsanitize=memory], [cc_has_msan=yes], [cc_has_msan=no])
+AS_IF([test "x$enable_sanitizers_msan" = "xyes"],
+	[
+		AS_IF([test "x$cc_has_msan" = "xno"], AC_MSG_ERROR([-fsanitize=memory not supported]), [])
+		sanitizer_count=$((sanitizer_count + 1))
+		SANITIZER_CFLAGS="-fsanitize=memory -fno-omit-frame-pointer"
+		SANITIZER_CXXFLAGS="$SANITIZER_CFLAGS"
+		SANITIZER_LDFLAGS="-fsanitize=memory"
 	],
 	[]
 )
@@ -1769,6 +1787,9 @@ AE_PPRINT_SUBTITLE([Development])
 AE_PPRINT_SET_INDENT(1)
 test "x$enable_sanitizers" = "xyes" && value=1 || value=0
 AE_PPRINT_PROP_BOOL([Sanitizers], $value, $AE_PPRINT_COLOR_SUBTITLE)
+
+test "x$enable_sanitizers_msan" = "xyes" && value=1 || value=0
+AE_PPRINT_PROP_BOOL([Memory Sanitizer], $value, $AE_PPRINT_COLOR_SUBTITLE)
 
 test "x$enable_sanitizers_tsan" = "xyes" && value=1 || value=0
 AE_PPRINT_PROP_BOOL([Thread Sanitizer], $value, $AE_PPRINT_COLOR_SUBTITLE)
