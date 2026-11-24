@@ -15,6 +15,20 @@
   !end
 !end
 
+# A packet of the trace which test_input_bounds.py describes in its
+# metadata: a packet header and `event_count` events with the value
+# `event_value`. The tracer only writes the sizes of a packet when it
+# closes it.
+!macro packet(event_value, event_count, is_closed, packet_size)
+  [0xc1fc1fc1 : 32]
+  [is_closed * 8 * (20 + 2 * event_count) : 64]
+  [is_closed * 8 * packet_size : 64]
+  !repeat event_count
+    [0 : 8]
+    [event_value : 8]
+  !end
+!end
+
 <_produced> m:word({produced}, {word_size})
 <_consumed> m:word({consumed}, {word_size})
 
@@ -61,12 +75,18 @@
 # Fill to 1024 bytes
 + { 1024 }
 
-# The data area of backend sub-buffer `at` holds the 64-bit words of
-# `sub_buffer_words[at]` at their offsets.
+# The data area of backend sub-buffer `at` holds `packets[at]`, or the
+# 64-bit words of `sub_buffer_words[at]` at their offsets.
 <_subbuf_start>
 {at = 0}
 !repeat array_max_index
   <_data_area>
+  !if {at in packets}
+    m:packet({packets[at]["event_value"]},
+             {packets[at]["event_count"]},
+             {packets[at]["is_closed"]},
+             {packets[at]["packet_size"]})
+  !end
   !if {at in sub_buffer_words}
     {i = 0}
     !repeat {len(sub_buffer_words[at])}
