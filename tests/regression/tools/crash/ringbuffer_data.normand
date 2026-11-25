@@ -37,7 +37,7 @@
 @64 <_commit_hot_array>
 {i = 0}
 !repeat {len(commit_counts)}
-  +{_commit_hot_array + i * array_element_size}
+  +{_commit_hot_array + i * array_element_size + array_value_offset}
   m:word({commit_counts[i]}, {word_size})
   {i = i + 1}
 !end
@@ -46,7 +46,7 @@
 @64 <_buf_wsb_array>
 {i = 0}
 !repeat {len(sub_buffer_ids)}
-  +{_buf_wsb_array + i * array_element_size}
+  +{_buf_wsb_array + i * array_element_size + array_value_offset}
   m:word({sub_buffer_ids[i]}, {word_size})
   {i = i + 1}
 !end
@@ -55,7 +55,7 @@
 @64 <_sb_array>
 {i = 0}
 !repeat {len(backend_pages_offsets)}
-  +{_sb_array + i * array_element_size}
+  +{_sb_array + i * array_element_size + array_value_offset}
   m:word({backend_pages_offsets[i]}, {word_size})
   {i = i + 1}
 !end
