@@ -9,6 +9,7 @@ parsing files that look like ringbuffers.
 """
 
 import copy
+import enum
 import json
 import logging
 import pathlib
@@ -65,12 +66,17 @@ READER_DATA_AREA_INDEX = DATA_AREA_COUNT - 1
 U64_MAX = 2**64 - 1
 
 
-def get_metadata_str(byte_order: str = "little") -> str:
+class ByteOrder(enum.Enum):
+    LITTLE = "little"
+    BIG = "big"
+
+
+def get_metadata_str(byte_order: ByteOrder = ByteOrder.LITTLE) -> str:
     def uint_field_class(length: int, *roles: str) -> Dict[str, Any]:
         field_class: Dict[str, Any] = {
             "type": "fixed-length-unsigned-integer",
             "length": length,
-            "byte-order": "{}-endian".format(byte_order),
+            "byte-order": "{}-endian".format(byte_order.value),
             "alignment": 8,
         }
 
@@ -303,9 +309,14 @@ class Vars(dict):
             self.update(changes)
 
 
-def generate_buffer_file(changes: Optional[Dict[str, Any]] = None) -> bytes:
+def generate_buffer_file(
+    changes: Optional[Dict[str, Any]] = None,
+    byte_order: ByteOrder = ByteOrder.LITTLE,
+) -> bytes:
     abi_vars = Vars(changes)
-    abi_str = "!le\n" + get_abi_str(abi_vars["major"], abi_vars["minor"])
+    abi_str = ("!le\n" if byte_order is ByteOrder.LITTLE else "!be\n") + get_abi_str(
+        abi_vars["major"], abi_vars["minor"]
+    )
 
     logging.debug(abi_str)
     logging.debug(abi_vars)
@@ -330,6 +341,7 @@ class Case:
         expected_returncode: int = 0,
         expected_output_files: List[str] = ["metadata"],
         expected_event_values: Optional[Dict[str, List[int]]] = None,
+        byte_order: ByteOrder = ByteOrder.LITTLE,
     ):
         self.description = description
         self.changes = changes
@@ -339,6 +351,8 @@ class Case:
         # Values of the events of each extracted trace, in order, by trace
         # directory relative to the output directory.
         self.expected_event_values = expected_event_values or {}
+        # Byte order of the buffer file and of its trace.
+        self.byte_order = byte_order
 
     def setup(self, input_dir: pathlib.Path, output_dir: pathlib.Path):
         input_dir.mkdir()
@@ -353,9 +367,9 @@ class Case:
         with open(str(metadata_file), "w") as f:
             # In lttng-tools <= 2.16, the file must be at least 32 bytes
             # or lttng-crash will always exit with non-zero exit code
-            f.write(get_metadata_str())
+            f.write(get_metadata_str(self.byte_order))
 
-        data = generate_buffer_file(self.changes)
+        data = generate_buffer_file(self.changes, self.byte_order)
 
         with open(str(data_file), "wb") as f:
             f.write(data)
@@ -934,6 +948,30 @@ if __name__ == "__main__":
             ),
         ]
     )
+
+    for byte_order in ByteOrder:
+        per_abi_tests.extend(
+            [
+                Case(
+                    "Full sub-buffer of a {}-endian buffer file is extracted".format(
+                        byte_order.value
+                    ),
+                    changes=extractable_buffer_changes(),
+                    expected_output_files=["metadata", "data"],
+                    expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+                    byte_order=byte_order,
+                ),
+                Case(
+                    "Partial sub-buffer of a {}-endian buffer file is extracted and patched".format(
+                        byte_order.value
+                    ),
+                    changes=partial_sub_buffer_changes,
+                    expected_output_files=["metadata", "data"],
+                    expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+                    byte_order=byte_order,
+                ),
+            ]
+        )
 
     for per_abi_test_case in per_abi_tests:
         for major, minor in [
