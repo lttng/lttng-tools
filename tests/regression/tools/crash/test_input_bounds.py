@@ -864,6 +864,77 @@ if __name__ == "__main__":
             )
         )
 
+    four_packets = {i: make_packet(i) for i in range(4)}
+    # The producer has lapped the buffer: the oldest sub-buffer is the second.
+    lapped_buffer_configuration = {
+        **extractable_buffer_changes(
+            packets=four_packets,
+            commit_counts=[2 * SUBBUF_SIZE, SUBBUF_SIZE, SUBBUF_SIZE, SUBBUF_SIZE],
+        ),
+        **{"produced": 5 * SUBBUF_SIZE},
+    }
+    # The counters of a 32-bit tracer wrap between the third and first sub-buffers.
+    wrapping_counters_configuration = {
+        **extractable_buffer_changes(
+            packets=four_packets,
+            commit_counts=[SUBBUF_SIZE, 0, 0x40000000, 0x40000000],
+        ),
+        **{
+            "word_size": 4,
+            "consumed": 0xFFFFFE00,
+            "produced": SUBBUF_SIZE,
+        },
+    }
+    for attr in [
+        "prod_offset",
+        "consumed_offset",
+        "commit_hot_seq",
+        "buf_wsb_id",
+        "sb_array_shmp_offset",
+        "sb_backend_p_offset",
+    ]:
+        wrapping_counters_configuration["length_{}".format(attr)] = 4
+
+    per_abi_tests.extend(
+        [
+            Case(
+                "Sub-buffers exchanged with the reader's are extracted in writer order",
+                changes={
+                    **extractable_buffer_changes(
+                        packets=four_packets,
+                        commit_counts=[SUBBUF_SIZE, SUBBUF_SIZE, 0, 0],
+                        # The upper half of an ID isn't part of the index.
+                        sub_buffer_ids=[1 | 1 << 32 | 3 << 33, 0, 2, 3],
+                    ),
+                    **{"produced": 2 * SUBBUF_SIZE},
+                },
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [1] * 10 + [0] * 10},
+            ),
+            Case(
+                "Overwrite mode pushes the consumed counter of a lapped buffer",
+                changes=lapped_buffer_configuration,
+                expected_output_files=["metadata", "data"],
+                expected_event_values={
+                    OUTPUT_DIR_TRACE: [1] * 10 + [2] * 10 + [3] * 10 + [0] * 10
+                },
+            ),
+            Case(
+                "Discard mode with the counters of a lapped buffer fails",
+                changes={**lapped_buffer_configuration, **{"mode": 1}},
+                expected_returncode=1,
+            ),
+            Case(
+                "32-bit counters which wrap are extracted",
+                changes=wrapping_counters_configuration,
+                expected_output_files=["metadata", "data"],
+                expected_event_values={
+                    OUTPUT_DIR_TRACE: [2] * 10 + [3] * 10 + [0] * 10
+                },
+            ),
+        ]
+    )
+
     for per_abi_test_case in per_abi_tests:
         for major, minor in [
             (0, 0),
@@ -881,6 +952,29 @@ if __name__ == "__main__":
                 test_case.changes["minor"] = minor
 
             tests.append(test_case)
+
+    # A discard mode ring buffer only has a reader sub-buffer, and therefore
+    # sub-buffer IDs of which the upper half isn't part of the index, since
+    # the crash ABI 1.0.
+    discard_mode_configuration = {
+        **extractable_buffer_changes(sub_buffer_ids=[1 << 32, 1, 2, 3]),
+        **{"mode": 1},
+    }
+    tests.extend(
+        [
+            Case(
+                "[ABI 0_0] Discard mode sub-buffer ID with upper bits fails",
+                changes={**discard_mode_configuration, **{"major": 0, "minor": 0}},
+                expected_returncode=1,
+            ),
+            Case(
+                "[ABI 1_0] Discard mode sub-buffer ID with upper bits is masked",
+                changes={**discard_mode_configuration, **{"major": 1, "minor": 0}},
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+            ),
+        ]
+    )
 
     tap = lttngtest.TapGenerator(len(tests))
     for idx, test_case in enumerate(tests):
