@@ -282,6 +282,24 @@ class Vars(dict):
             self.update(changes)
 
 
+def generate_buffer_file(changes: Optional[Dict[str, Any]] = None) -> bytes:
+    abi_vars = Vars(changes)
+    abi_str = "!le\n" + get_abi_str(abi_vars["major"], abi_vars["minor"])
+
+    logging.debug(abi_str)
+    logging.debug(abi_vars)
+    try:
+        data = normand.parse(abi_str, init_variables=abi_vars)
+    except normand.ParseError as e:
+        for msg in e.messages:
+            logging.error("{} at {}".format(msg.text, msg.text_location))
+        raise
+
+    logging.debug("Data:\n{}".format(data.data))
+    logging.info("Data length: {}".format(len(data.data)))
+    return bytes(data.data)
+
+
 class Case:
     def __init__(
         self,
@@ -302,9 +320,6 @@ class Case:
         self.expected_event_values = expected_event_values or {}
 
     def setup(self, input_dir: pathlib.Path, output_dir: pathlib.Path):
-        abi_vars = Vars(self.changes)
-        abi_str = "!le\n" + get_abi_str(abi_vars["major"], abi_vars["minor"])
-
         input_dir.mkdir()
         assert not output_dir.is_dir(), "output directory '{}' should not exist".format(
             output_dir
@@ -319,30 +334,14 @@ class Case:
             # or lttng-crash will always exit with non-zero exit code
             f.write(get_metadata_str())
 
-        logging.debug(abi_str)
-        logging.debug(abi_vars)
-        try:
-            data = normand.parse(abi_str, init_variables=abi_vars)
-        except normand.ParseError as e:
-            for msg in e.messages:
-                # Sadly, the line_no in text_location doesn't seem to line up with the abi_str, but
-                # this is better than the default message without the location.
-                logging.error("{} at {}".format(msg.text, msg.text_location))
-            raise
-
-        logging.debug("Data:\n{}".format(data.data))
-        logging.info("Data length: {}".format(len(data.data)))
+        data = generate_buffer_file(self.changes)
 
         with open(str(data_file), "wb") as f:
-            f.write(data.data)
+            f.write(data)
             if self.truncate_to is not None:
                 logging.info(
                     "{} data file to {} bytes".format(
-                        (
-                            "Truncating"
-                            if self.truncate_to < len(data.data)
-                            else "Padding"
-                        ),
+                        ("Truncating" if self.truncate_to < len(data) else "Padding"),
                         self.truncate_to,
                     )
                 )
