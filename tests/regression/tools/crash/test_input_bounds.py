@@ -51,6 +51,16 @@ DATA_AREA_COUNT = NUM_SUBBUF + 1
 ARRAY_ELEMENT_SIZE = 16
 BACKEND_PAGES_OFFSET = 512
 SUBBUF_DATA_OFFSET = 1024
+# Attributes which are a word of the traced application.
+WORD_SIZED_ATTRIBUTES = [
+    "prod_offset",
+    "consumed_offset",
+    "commit_hot_seq",
+    "buf_wsb_id",
+    "sb_array_shmp_offset",
+    "sb_backend_p_offset",
+]
+
 PACKET_HEADER_SIZE = 20
 # Trace which lttng-crash extracts in the output directory itself.
 OUTPUT_DIR_TRACE = "."
@@ -300,6 +310,8 @@ class Vars(dict):
                 "backend_pages_offsets": [],
                 # Values of the `p` member of each backend pages structure.
                 "sub_buffer_data_offsets": [],
+                # Offset of a value from the start of its array element.
+                "array_value_offset": 0,
                 # Packet of a data area, by backend sub-buffer index (see
                 # make_packet()).
                 "packets": {},
@@ -940,33 +952,83 @@ if __name__ == "__main__":
         invalid_header_changes["Zero stride of array '{}'".format(attr)] = {
             "stride_{}".format(attr): 0
         }
+        invalid_header_changes[
+            "Stride of array '{}' smaller than its attribute".format(attr)
+        ] = {"stride_{}".format(attr): 7}
 
-    for attr in [
-        "prod_offset",
-        "consumed_offset",
-        "commit_hot_seq",
-        "buf_wsb_id",
-        "sb_array_shmp_offset",
-        "sb_backend_p_offset",
-        "content_size",
-        "packet_size",
-    ]:
+    for attr in ["commit_hot_seq", "buf_wsb_id", "sb_array_shmp_offset"]:
+        invalid_header_changes[
+            "Attribute '{}' which ends past an element of its array".format(attr)
+        ] = {attr: ARRAY_ELEMENT_SIZE - WORD_SIZE + 1}
+
+    for attr in WORD_SIZED_ATTRIBUTES + ["content_size", "packet_size"]:
         invalid_header_changes["Unsupported length of attribute '{}'".format(attr)] = {
             "length_{}".format(attr): 3
         }
+
+    for attr in WORD_SIZED_ATTRIBUTES:
+        invalid_header_changes[
+            "Length of attribute '{}' which isn't the word size".format(attr)
+        ] = {"length_{}".format(attr): 4}
+
+    invalid_header_changes["Word size which isn't the length of the attributes"] = {
+        "word_size": 4
+    }
 
     for description, changes in invalid_header_changes.items():
         per_abi_tests.append(
             Case("{} fails".format(description), changes=changes, expected_returncode=1)
         )
 
-    per_abi_tests.append(
-        Case(
-            "Header cut after its common part fails",
-            changes={},
-            truncate_to=100,
-            expected_returncode=1,
-        )
+    # The attribute is the last word of each element of its array.
+    attributes_at_end_of_elements = {
+        **extractable_buffer_changes(
+            packets={i: make_packet(i) for i in range(2)},
+            commit_counts=[SUBBUF_SIZE, SUBBUF_SIZE, 0, 0],
+            sub_buffer_ids=[1, 0, 2, 3],
+        ),
+        **{
+            "produced": 2 * SUBBUF_SIZE,
+            "array_value_offset": ARRAY_ELEMENT_SIZE - WORD_SIZE,
+        },
+    }
+    for attr in ["commit_hot_seq", "buf_wsb_id", "sb_array_shmp_offset"]:
+        attributes_at_end_of_elements[attr] = ARRAY_ELEMENT_SIZE - WORD_SIZE
+
+    per_abi_tests.extend(
+        [
+            Case(
+                "Header cut after its common part fails",
+                changes={},
+                truncate_to=100,
+                expected_returncode=1,
+            ),
+            Case(
+                "Sub-buffers smaller than 4096 bytes fail",
+                changes={
+                    "subbuf_size": SUBBUF_SIZE // 2,
+                    "buf_size": NUM_SUBBUF * SUBBUF_SIZE // 2,
+                },
+                expected_returncode=1,
+            ),
+            # Only the six attributes which lttng-crash reads as a word of
+            # the traced application must have the length of one.
+            Case(
+                "Packet size attributes which aren't word-sized are patched",
+                changes={
+                    **partial_sub_buffer_changes,
+                    **{"length_content_size": 4, "length_packet_size": 4},
+                },
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+            ),
+            Case(
+                "Attributes at the end of the elements of their array are read",
+                changes=attributes_at_end_of_elements,
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [1] * 10 + [0] * 10},
+            ),
+        ]
     )
 
     def boundary_cases(
@@ -1082,14 +1144,7 @@ if __name__ == "__main__":
             "produced": SUBBUF_SIZE,
         },
     }
-    for attr in [
-        "prod_offset",
-        "consumed_offset",
-        "commit_hot_seq",
-        "buf_wsb_id",
-        "sb_array_shmp_offset",
-        "sb_backend_p_offset",
-    ]:
+    for attr in WORD_SIZED_ATTRIBUTES:
         wrapping_counters_configuration["length_{}".format(attr)] = 4
 
     per_abi_tests.extend(
