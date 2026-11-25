@@ -342,6 +342,7 @@ class Case:
         expected_output_files: List[str] = ["metadata"],
         expected_event_values: Optional[Dict[str, List[int]]] = None,
         byte_order: ByteOrder = ByteOrder.LITTLE,
+        extra_buffer_files: Optional[Dict[str, bytes]] = None,
     ):
         self.description = description
         self.changes = changes
@@ -353,6 +354,8 @@ class Case:
         self.expected_event_values = expected_event_values or {}
         # Byte order of the buffer file and of its trace.
         self.byte_order = byte_order
+        # Contents of the files to write next to `data`, by name.
+        self.extra_buffer_files = extra_buffer_files or {}
 
     def setup(self, input_dir: pathlib.Path, output_dir: pathlib.Path):
         input_dir.mkdir()
@@ -381,6 +384,10 @@ class Case:
                     )
                 )
                 f.truncate(self.truncate_to)
+
+        for name, contents in self.extra_buffer_files.items():
+            with open(str(input_dir / name), "wb") as f:
+                f.write(contents)
 
 
 def test(
@@ -973,11 +980,20 @@ if __name__ == "__main__":
             ]
         )
 
+    per_abi_tests.append(
+        Case(
+            "File which isn't a buffer file is skipped",
+            changes=extractable_buffer_changes(),
+            expected_output_files=["metadata", "data"],
+            expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+            extra_buffer_files={"other": bytes(64)},
+        )
+    )
+
+    abi_versions = [(0, 0), (1, 0)]
+
     for per_abi_test_case in per_abi_tests:
-        for major, minor in [
-            (0, 0),
-            (1, 0),
-        ]:
+        for major, minor in abi_versions:
             test_case = copy.deepcopy(per_abi_test_case)
             # Update the major, minor, and description
             test_case.description = "[ABI {}_{}] {}".format(
@@ -990,6 +1006,24 @@ if __name__ == "__main__":
                 test_case.changes["minor"] = minor
 
             tests.append(test_case)
+
+    for major, minor in abi_versions:
+        abi = {"major": major, "minor": minor}
+
+        tests.append(
+            Case(
+                "[ABI {}_{}] Buffer file which fails next to one which is extracted".format(
+                    major, minor
+                ),
+                changes={**extractable_buffer_changes(), **abi},
+                expected_returncode=1,
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+                extra_buffer_files={
+                    "bad": generate_buffer_file({**abi, **{"mmap_length": 65536}})
+                },
+            )
+        )
 
     # A discard mode ring buffer only has a reader sub-buffer, and therefore
     # sub-buffer IDs of which the upper half isn't part of the index, since
