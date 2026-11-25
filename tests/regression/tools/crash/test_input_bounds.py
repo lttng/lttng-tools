@@ -14,7 +14,7 @@ import logging
 import pathlib
 import sys
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 # Import in-tree test utils
 # Modify this depending on where the test file is in the tree
@@ -61,6 +61,8 @@ def data_area_offset(index: int) -> int:
 
 
 FILE_SIZE = data_area_offset(DATA_AREA_COUNT)
+READER_DATA_AREA_INDEX = DATA_AREA_COUNT - 1
+U64_MAX = 2**64 - 1
 
 
 def get_metadata_str(byte_order: str = "little") -> str:
@@ -769,6 +771,98 @@ if __name__ == "__main__":
             expected_returncode=1,
         )
     )
+
+    def boundary_cases(
+        what: str,
+        changes_at: Callable[[int], Dict[str, Any]],
+        last_valid_offset: int,
+        expected_event_values: Dict[str, List[int]],
+    ) -> List[Case]:
+        """
+        Returns a case which reads `what` at `last_valid_offset`, where it
+        ends with the file, and another which reads it one byte further.
+        """
+        return [
+            Case(
+                "{} which ends with the file is read".format(what),
+                changes=changes_at(last_valid_offset),
+                expected_output_files=["metadata", "data"],
+                expected_event_values=expected_event_values,
+            ),
+            Case(
+                "{} which ends one byte past the file fails".format(what),
+                changes=changes_at(last_valid_offset + 1),
+                expected_returncode=1,
+            ),
+        ]
+
+    # The last word of the file, in the data area of the reader, holds the
+    # produced counter of an extractable buffer.
+    produced_counter_in_last_word = {
+        **extractable_buffer_changes(),
+        "sub_buffer_words": {
+            READER_DATA_AREA_INDEX: [(SUBBUF_SIZE - WORD_SIZE, SUBBUF_SIZE)]
+        },
+    }
+    per_abi_tests += boundary_cases(
+        "Produced counter",
+        lambda offset: {**produced_counter_in_last_word, "prod_offset": offset},
+        last_valid_offset=FILE_SIZE - WORD_SIZE,
+        expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+    )
+
+    # Only the data area of the reader holds a packet, so its events show
+    # that lttng-crash reads the data at the offset of backend sub-buffer 0.
+    reader_data_area_packet = extractable_buffer_changes(
+        packets={READER_DATA_AREA_INDEX: make_packet(READER_DATA_AREA_INDEX)}
+    )
+    reader_data_area_offset = data_area_offset(READER_DATA_AREA_INDEX)
+    per_abi_tests += boundary_cases(
+        "Sub-buffer data",
+        lambda offset: {**reader_data_area_packet, "sub_buffer_data_offsets": [offset]},
+        last_valid_offset=reader_data_area_offset,
+        expected_event_values={OUTPUT_DIR_TRACE: [READER_DATA_AREA_INDEX] * 10},
+    )
+    per_abi_tests.append(
+        Case(
+            "Sub-buffer data past the mmap length fails",
+            changes={
+                **reader_data_area_packet,
+                "sub_buffer_data_offsets": [reader_data_area_offset],
+                # The mapping ends where the data area of the reader starts.
+                "mmap_length": reader_data_area_offset,
+            },
+            expected_returncode=1,
+        )
+    )
+
+    # lttng-crash finds the data of writer sub-buffer 0 (the only one to
+    # extract) through its backend sub-buffer ID, the offset of the backend
+    # pages structure of that sub-buffer, and the data offset (`p`) of that
+    # structure. Each change below makes one of those out of bounds.
+    invalid_body_changes = {
+        # The ID of `buf_wsb[0]` selects an element of `sb_array`.
+        "Sub-buffer ID past the end of sb_array": {"sub_buffer_ids": [U64_MAX]},
+        # `sb_array[0]` gives the offset of the backend pages.
+        "Backend pages which start at the end of the file": {
+            "backend_pages_offsets": [FILE_SIZE]
+        },
+        "Backend pages offset of all ones": {"backend_pages_offsets": [U64_MAX]},
+        # The `p` member of the backend pages gives the offset of the data.
+        "Sub-buffer data offset of all ones": {"sub_buffer_data_offsets": [U64_MAX]},
+        # Adding the sub-buffer size wraps to an offset which looks valid.
+        "Sub-buffer data offset which wraps around": {
+            "sub_buffer_data_offsets": [2**64 - SUBBUF_SIZE // 2]
+        },
+    }
+    for description, changes in invalid_body_changes.items():
+        per_abi_tests.append(
+            Case(
+                "{} fails".format(description),
+                changes={**extractable_buffer_changes(), **changes},
+                expected_returncode=1,
+            )
+        )
 
     for per_abi_test_case in per_abi_tests:
         for major, minor in [
