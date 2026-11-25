@@ -709,6 +709,48 @@ if __name__ == "__main__":
         ]
     )
 
+    # Each of these changes a single value of the default buffer file, which
+    # the first case accepts.
+    invalid_header_changes = {
+        "Unknown ring buffer mode": {"mode": 2},
+        "Unknown word size": {"word_size": 3},
+        "Sub-buffer count which isn't a power of two": {"num_subbuf": 3},
+        "Sub-buffer size which isn't a power of two": {"subbuf_size": 300},
+        "Buffer size which isn't the size of its sub-buffers": {"buf_size": 2048},
+    }
+    for attr in ["commit_hot_array", "buf_wsb_array", "sb_array"]:
+        invalid_header_changes["Zero stride of array '{}'".format(attr)] = {
+            "stride_{}".format(attr): 0
+        }
+
+    for attr in [
+        "prod_offset",
+        "consumed_offset",
+        "commit_hot_seq",
+        "buf_wsb_id",
+        "sb_array_shmp_offset",
+        "sb_backend_p_offset",
+        "content_size",
+        "packet_size",
+    ]:
+        invalid_header_changes["Unsupported length of attribute '{}'".format(attr)] = {
+            "length_{}".format(attr): 3
+        }
+
+    for description, changes in invalid_header_changes.items():
+        per_abi_tests.append(
+            Case("{} fails".format(description), changes=changes, expected_returncode=1)
+        )
+
+    per_abi_tests.append(
+        Case(
+            "Header cut after its common part fails",
+            changes={},
+            truncate_to=100,
+            expected_returncode=1,
+        )
+    )
+
     for per_abi_test_case in per_abi_tests:
         for major, minor in [
             (0, 0),
