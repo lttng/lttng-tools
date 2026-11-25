@@ -32,6 +32,12 @@
 #include <popt.h>
 #include <stdlib.h>
 
+#ifdef LTTNG_EMBED_HELP
+static const char help_msg[] =
+#include <lttng-list.1.h>
+	;
+#endif /* LTTNG_EMBED_HELP */
+
 namespace {
 
 int opt_userspace;
