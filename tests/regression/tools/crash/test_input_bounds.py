@@ -30,6 +30,9 @@ sys.path.insert(0, str(normand_import_path))
 
 import normand
 
+# The size is arbitrary, it can be anything >= 8.
+ARRAY_ELEMENT_SIZE = 16
+
 
 def get_abi_str(major: int, minor: int) -> str:
     test_dir = pathlib.Path(__file__).parents[0]
@@ -101,10 +104,11 @@ class Vars(dict):
                 "length_sb_backend_p_offset": 8,
                 "length_content_size": 8,
                 "length_packet_size": 8,
-                # Strides must be non-zero now
-                "stride_commit_hot_array": 1,
-                "stride_buf_wsb_array": 1,
-                "stride_sb_array": 1,
+                # Strides must be non-zero. They default to the value of
+                # `array_element_size`.
+                "stride_commit_hot_array": None,
+                "stride_buf_wsb_array": None,
+                "stride_sb_array": None,
                 # Misc
                 # Provide a valid geometry by default
                 # buf_size == subbuf_size * num_subbuf
@@ -116,14 +120,17 @@ class Vars(dict):
                 #
                 # Internal variables for testing only, not part of the ABI
                 #
-                "buf_wsb_array_data": "",
-                "commit_hot_array_data": "",
-                "sb_array_data": "",
                 "consumed": 0,
                 "produced": 0,
-                "backend_page_data": "",
-                # Indexed by integer offset starting at 0
-                "ringbuffer_data": dict(),
+                "array_element_size": ARRAY_ELEMENT_SIZE,
+                "commit_counts": [],
+                "sub_buffer_ids": [],
+                "backend_pages_offsets": [],
+                # Values of the `p` member of each backend pages structure.
+                "sub_buffer_data_offsets": [],
+                # `(offset, value)` 64-bit words of a data area, by backend
+                # sub-buffer index.
+                "sub_buffer_words": {},
             }
         )
         if changes is not None:
@@ -276,7 +283,7 @@ if __name__ == "__main__":
         # Auto-calculate in normand
         "prod_offset": None,
         "consumed_offset": None,
-        "commit_hot_array_data": "\x08",
+        "commit_counts": [8],
     }
     per_abi_tests = [
         Case(
@@ -356,7 +363,7 @@ if __name__ == "__main__":
                     # For the writer_subbuf_index to be >= 1 so the stride calculation isn't multiplied by 0
                     "consumed": 280,
                     # The commit seq must be > 0.
-                    "commit_hot_array_data": "\x00\x01",
+                    "commit_counts": [0, 1],
                     "stride_buf_wsb_array": 1010101010,
                 },
             },
@@ -372,9 +379,9 @@ if __name__ == "__main__":
                 **{
                     "consumed": 280,
                     # The commit seq must be > 0.
-                    "commit_hot_array_data": "\x00\x01",
+                    "commit_counts": [0, 1],
                     # Set the data so that the backend_subbuf_index is 1
-                    "buf_wsb_array_data": "\x00\x01",
+                    "sub_buffer_ids": [0, 1],
                     "stride_sb_array": 1010101010,
                 },
             },
@@ -387,7 +394,7 @@ if __name__ == "__main__":
         **produced_more_than_consumed,
         **{
             # The commit_seq must be > 0, otherwise the the sub-buffer is considered empty
-            "commit_hot_array_data": "\x00\x01\x00\x00",
+            "commit_counts": [256],
         },
     }
     for attr in [
@@ -428,25 +435,23 @@ if __name__ == "__main__":
             # Don't run over multiple sub-buffers, just check subbuffer 0
             "produced": 255,
             # This is set to the subbuf size (256) so that the packet_size field is read
-            "commit_hot_array_data": "\x00\x01",
+            "commit_counts": [256],
             # This data is used to find the index of the sb_array from the start of the file
-            "buf_wsb_array_data": "\x00\x00",
-            # !le [512:32] -> at _backend_pages
-            "sb_array_data": "\x00\x02",
-            "backend_page_data": "\x00\x04",
+            "sub_buffer_ids": [0],
+            # At _backend_pages
+            "backend_pages_offsets": [512],
+            "sub_buffer_data_offsets": [1024],
             # Set the data for subbuffer 0 to `[p_offset]` (offset of the
             # start of the subbuffer data including headers from the start
             # of the file).
-            "ringbuffer_data": {
-                0: "\x00\x04",
-            },
+            "sub_buffer_words": {0: [(0, 1024)]},
         },
     }
 
     patch_configuration = {
         **no_patch_configuration,
         **{
-            "commit_hot_array_data": "\x0f\x00",
+            "commit_counts": [15],
         },
     }
 
@@ -497,10 +502,9 @@ if __name__ == "__main__":
                 **no_patch_configuration,
                 **{
                     "packet_size": 8,
-                    "ringbuffer_data": {
+                    "sub_buffer_words": {
                         # (p_offset) + (packet_size_in_bytes * CHAR_BIT)
-                        0: ("\x00\x04" + "\x00" * 6)
-                        + ("\x00\x0f")
+                        0: [(0, 1024), (8, 0x0F00)]
                     },
                 },
             },

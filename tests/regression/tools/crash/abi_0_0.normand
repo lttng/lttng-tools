@@ -26,6 +26,10 @@
 [length_packet_size:8]
 
 <_stride>
+{stride_commit_hot_array = stride_commit_hot_array if stride_commit_hot_array is not None else array_element_size}
+{stride_buf_wsb_array = stride_buf_wsb_array if stride_buf_wsb_array is not None else array_element_size}
+{stride_sb_array = stride_sb_array if stride_sb_array is not None else array_element_size}
+
 [stride_commit_hot_array:32]
 [stride_buf_wsb_array:32]
 [stride_sb_array:32]
