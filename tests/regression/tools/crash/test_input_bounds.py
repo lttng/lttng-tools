@@ -12,6 +12,7 @@ import copy
 import enum
 import json
 import logging
+import os
 import pathlib
 import sys
 import subprocess
@@ -55,6 +56,9 @@ SUBBUF_DATA_OFFSET = 1024
 PACKET_HEADER_SIZE = 20
 # Trace which lttng-crash extracts in the output directory itself.
 OUTPUT_DIR_TRACE = "."
+
+# lttng-crash is killed when it runs for longer than this.
+COMMAND_TIMEOUT_SECONDS = 30
 
 
 def data_area_offset(index: int) -> int:
@@ -332,6 +336,18 @@ def generate_buffer_file(
     return bytes(data.data)
 
 
+def write_trace_dir(trace_dir: pathlib.Path, buffer_file: bytes) -> None:
+    """
+    Creates `trace_dir` with a metadata file and `buffer_file` as `data`.
+    """
+    trace_dir.mkdir(parents=True)
+    with open(str(trace_dir / "metadata"), "w") as f:
+        f.write(get_metadata_str())
+
+    with open(str(trace_dir / "data"), "wb") as f:
+        f.write(buffer_file)
+
+
 class Case:
     def __init__(
         self,
@@ -343,6 +359,7 @@ class Case:
         expected_event_values: Optional[Dict[str, List[int]]] = None,
         byte_order: ByteOrder = ByteOrder.LITTLE,
         extra_buffer_files: Optional[Dict[str, bytes]] = None,
+        prepare_input: Optional[Callable[[pathlib.Path], None]] = None,
     ):
         self.description = description
         self.changes = changes
@@ -356,6 +373,8 @@ class Case:
         self.byte_order = byte_order
         # Contents of the files to write next to `data`, by name.
         self.extra_buffer_files = extra_buffer_files or {}
+        # Called with the input directory once its buffer files are written.
+        self.prepare_input = prepare_input
 
     def setup(self, input_dir: pathlib.Path, output_dir: pathlib.Path):
         input_dir.mkdir()
@@ -389,6 +408,9 @@ class Case:
             with open(str(input_dir / name), "wb") as f:
                 f.write(contents)
 
+        if self.prepare_input is not None:
+            self.prepare_input(input_dir)
+
 
 def test(
     tap: lttngtest.TapGenerator,
@@ -409,12 +431,19 @@ def test(
     ]
     logging.info("Running command: {}".format(" ".join(args)))
     p = subprocess.Popen(args)
-    p.wait()
+    try:
+        p.wait(timeout=COMMAND_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        logging.error("Command timed out, killing it")
+        p.kill()
+        p.wait()
+
     logging.info("Process return code: {}".format(p.returncode))
 
-    # Validate the output directory contains the expected files and no others
+    # Validate the output directory contains the expected files and
+    # directories, at any depth, and no others
     children = list()
-    for child in output_dir.iterdir():
+    for child in output_dir.rglob("*"):
         children.append(str(child.relative_to(output_dir)))
 
     missing_files = set(test_case.expected_output_files) - set(children)
@@ -475,6 +504,83 @@ if __name__ == "__main__":
         ),
         Case("Mmap smaller than file is OK", truncate_to=65536),
     ]
+
+    # The events of the trace directories which these add are those of
+    # backend sub-buffer 1.
+    def other_buffer_file() -> bytes:
+        return generate_buffer_file(
+            extractable_buffer_changes(
+                packets={1: make_packet(1)},
+                sub_buffer_ids=[1, 0, 2, 3],
+            )
+        )
+
+    # What a symbolic link of the input tree points to is outside of that
+    # tree, next to the input directory.
+    def replace_files_with_links(input_dir: pathlib.Path) -> None:
+        outside_dir = input_dir.parent / "outside"
+        outside_dir.mkdir()
+        for name in ("metadata", "data"):
+            (input_dir / name).rename(outside_dir / name)
+            (input_dir / name).symlink_to(outside_dir / name)
+
+    def add_link_to_trace_dir(input_dir: pathlib.Path) -> None:
+        write_trace_dir(input_dir.parent / "outside" / "trace", other_buffer_file())
+        (input_dir / "sub").symlink_to("../outside/trace")
+
+    def add_nested_trace_dir(input_dir: pathlib.Path) -> None:
+        write_trace_dir(input_dir / "sub", other_buffer_file())
+
+    def add_links_to_ancestors(input_dir: pathlib.Path) -> None:
+        add_nested_trace_dir(input_dir)
+        (input_dir / "loop").symlink_to(".")
+        (input_dir / "sub" / "back").symlink_to("..")
+
+    def add_fifo(input_dir: pathlib.Path) -> None:
+        os.mkfifo(str(input_dir / "fifo"))
+
+    nested_output_files = ["metadata", "data", "sub", "sub/metadata", "sub/data"]
+    nested_event_values = {OUTPUT_DIR_TRACE: [0] * 10, "sub": [1] * 10}
+
+    tests.extend(
+        [
+            Case(
+                "Trace directory made of symbolic links is extracted",
+                changes=extractable_buffer_changes(),
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+                prepare_input=replace_files_with_links,
+            ),
+            Case(
+                "Symbolic link to a trace directory is followed",
+                changes=extractable_buffer_changes(),
+                expected_output_files=nested_output_files,
+                expected_event_values=nested_event_values,
+                prepare_input=add_link_to_trace_dir,
+            ),
+            Case(
+                "Trace directory nested in a trace directory is extracted",
+                changes=extractable_buffer_changes(),
+                expected_output_files=nested_output_files,
+                expected_event_values=nested_event_values,
+                prepare_input=add_nested_trace_dir,
+            ),
+            Case(
+                "Symbolic links to ancestor directories are skipped",
+                changes=extractable_buffer_changes(),
+                expected_output_files=nested_output_files,
+                expected_event_values=nested_event_values,
+                prepare_input=add_links_to_ancestors,
+            ),
+            Case(
+                "FIFO of a trace directory is not opened",
+                changes=extractable_buffer_changes(),
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+                prepare_input=add_fifo,
+            ),
+        ]
+    )
 
     produced_more_than_consumed = {
         "produced": 555,
