@@ -49,6 +49,15 @@ def test_stack_size(
     test_env: lttngtest._Environment,
     stack_limit_kibibytes: int = 64,
 ) -> None:
+    page_size_kibibytes = int(lttngtest.getconf("PAGESIZE")) / 1024
+    if stack_limit_kibibytes < 2 * page_size_kibibytes:
+        tap.skip(
+            "Target stack limit is less than 2 pages, skipping test: target={}KiB, page_size={}KiB".format(
+                stack_limit_kibibytes, page_size_kibibytes
+            )
+        )
+        return
+
     output_path = test_env.create_temporary_directory("trace")
 
     client = lttngtest.LTTngClient(test_env, log=tap.diagnostic)
@@ -82,6 +91,15 @@ def test_stack_size_map_channel(
     test_env: lttngtest._Environment,
     stack_limit_kibibytes: int = 64,
 ) -> None:
+    page_size_kibibytes = int(int(lttngtest.getconf("PAGESIZE")) / 1024)
+    if stack_limit_kibibytes < 2 * page_size_kibibytes:
+        tap.skip(
+            "Target stack limit is less than 2 pages, skipping test: target={}KiB, page_size={}KiB".format(
+                stack_limit_kibibytes, page_size_kibibytes
+            )
+        )
+        return
+
     output_path = test_env.create_temporary_directory("trace")
 
     client = lttngtest.LTTngClient(test_env, log=tap.diagnostic)
