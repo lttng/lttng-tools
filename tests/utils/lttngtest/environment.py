@@ -2944,7 +2944,7 @@ def test_environment(
         env._cleanup()
 
 
-def get_ulimit_args(limits: Dict[int, tuple[int, int]] = dict()):
+def get_ulimit_args(limits: Dict[int, Tuple[int, int]] = dict()):
     if not limits:
         return list()
 
