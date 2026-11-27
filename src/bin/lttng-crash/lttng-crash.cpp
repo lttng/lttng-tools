@@ -754,6 +754,14 @@ error:
 	return -1;
 }
 
+std::string escape_nonprintable_characters(const lttng::c_string_view text)
+{
+	/* The debug presentation adds surrounding double quotes. */
+	const auto quoted = fmt::format("{:?}", text.data());
+
+	return quoted.substr(1, quoted.size() - 2);
+}
+
 template <typename... FormattingArgumentTypes>
 void log_error_with_causes(const std::exception& exception,
 			   lttng::c_string_view summary_format,
@@ -1618,7 +1626,9 @@ int extract_one_trace(const lttng_directory_handle& output_directory,
 				continue;
 			}
 
-			const auto file_path = fmt::format("{}/{}", input_path, entry.name);
+			/* Only used in messages; the escaping may make it invalid. */
+			const auto file_path = fmt::format(
+				"{}/{}", input_path, escape_nonprintable_characters(entry.name));
 			switch (extract_file(
 				output_directory, input_directory, entry.name, file_path)) {
 			case extract_file_status::EXTRACTED:
@@ -1666,7 +1676,9 @@ int extract_subdirectory(const lttng_directory_handle& output_directory,
 			 const unsigned int input_directory_depth,
 			 visited_directory_set& visited_directories)
 {
-	const auto entry_input_path = fmt::format("{}/{}", input_path, entry.name);
+	/* Only used in messages. */
+	const auto entry_input_path =
+		fmt::format("{}/{}", input_path, escape_nonprintable_characters(entry.name));
 
 	/*
 	 * Symbolic links can lead to an ancestor or to a directory reachable
@@ -1728,17 +1740,17 @@ int extract_trace_recursive(const lttng_directory_handle& output_directory,
 	auto has_metadata_file = false;
 
 	try {
-		lc::directory_stream entries(input_directory,
-					     [&has_warning,
-					      &input_path](const lttng_directory_handle&,
-							   const lttng::c_string_view entry_name,
-							   const lttng::posix_error& error) {
-						     WARN_FMT("Skipping `{}/{}`: {}",
-							      input_path,
-							      entry_name,
-							      error.what());
-						     has_warning = true;
-					     });
+		lc::directory_stream entries(
+			input_directory,
+			[&has_warning, &input_path](const lttng_directory_handle&,
+						    const lttng::c_string_view entry_name,
+						    const lttng::posix_error& error) {
+				WARN_FMT("Skipping `{}/{}`: {}",
+					 input_path,
+					 escape_nonprintable_characters(entry_name),
+					 error.what());
+				has_warning = true;
+			});
 
 		for (const auto& entry : entries) {
 			if (entry.type == lc::entry_type::REGULAR_FILE &&
@@ -1803,9 +1815,11 @@ int extract_traces(const lttng::c_string_view output_path, const lttng::c_string
 
 int delete_dir_recursive(const std::string& path)
 {
+	/* The output tree mirrors the untrusted names of the input tree. */
+	const auto printable_path = escape_nonprintable_characters(path);
 	DIR *const dir = opendir(path.c_str());
 	if (!dir) {
-		PERROR("Cannot open '%s' path", path.c_str());
+		PERROR("Cannot open '%s' path", printable_path.c_str());
 		return -errno;
 	}
 
@@ -1827,7 +1841,7 @@ int delete_dir_recursive(const std::string& path)
 		const auto *const entry = readdir(dir);
 		if (!entry) {
 			if (errno != 0) {
-				PERROR("Failed to read directory '%s'", path.c_str());
+				PERROR("Failed to read directory '%s'", printable_path.c_str());
 				return -1;
 			}
 
@@ -1844,7 +1858,8 @@ int delete_dir_recursive(const std::string& path)
 		struct stat st;
 
 		if (stat(entry_path.c_str(), &st)) {
-			PERROR("Failed to stat '%s'", entry_path.c_str());
+			PERROR("Failed to stat '%s'",
+			       escape_nonprintable_characters(entry_path).c_str());
 			continue;
 		}
 
@@ -1856,7 +1871,8 @@ int delete_dir_recursive(const std::string& path)
 			}
 		} else if (S_ISREG(st.st_mode)) {
 			if (unlinkat(dir_fd, entry->d_name, 0)) {
-				PERROR("Unlinking '%s'", entry_path.c_str());
+				PERROR("Unlinking '%s'",
+				       escape_nonprintable_characters(entry_path).c_str());
 				return -1;
 			}
 		} else {
@@ -1866,7 +1882,7 @@ int delete_dir_recursive(const std::string& path)
 
 	const auto ret = rmdir(path.c_str());
 	if (ret) {
-		PERROR("rmdir '%s'", path.c_str());
+		PERROR("rmdir '%s'", printable_path.c_str());
 	}
 
 	return ret;
