@@ -1123,6 +1123,94 @@ if __name__ == "__main__":
             )
         )
 
+    def two_sub_buffers_changes(
+        data_offsets: List[int], sub_buffer_ids: Optional[List[int]] = None
+    ) -> Dict[str, Any]:
+        """
+        Returns the changes which make lttng-crash extract writer
+        sub-buffer 0, then writer sub-buffer 1. By default, writer
+        sub-buffer N uses backend sub-buffer N.
+
+        `data_offsets[N]` is where the data of backend sub-buffer N
+        starts in the file. The other backend sub-buffers keep their own
+        data area.
+        """
+        return {
+            **extractable_buffer_changes(
+                packets={i: make_packet(i) for i in range(2)},
+                commit_counts=[SUBBUF_SIZE, SUBBUF_SIZE, 0, 0],
+                sub_buffer_ids=sub_buffer_ids,
+            ),
+            **{
+                "produced": 2 * SUBBUF_SIZE,
+                "sub_buffer_data_offsets": data_offsets
+                + [
+                    data_area_offset(i)
+                    for i in range(len(data_offsets), DATA_AREA_COUNT)
+                ],
+            },
+        }
+
+    # The data of each backend sub-buffer is extracted at most once.
+    shared_data_changes = {
+        "Writer sub-buffers which share a backend sub-buffer": two_sub_buffers_changes(
+            [data_area_offset(0)], sub_buffer_ids=[0, 0, 2, 3]
+        ),
+        "Backend sub-buffer data which starts within extracted data": two_sub_buffers_changes(
+            [data_area_offset(0), data_area_offset(1) - 1]
+        ),
+        "Backend sub-buffer data which ends within extracted data": two_sub_buffers_changes(
+            [data_area_offset(1), data_area_offset(0) + 1]
+        ),
+    }
+    for description, changes in shared_data_changes.items():
+        per_abi_tests.append(
+            Case(
+                "{} fails".format(description),
+                changes=changes,
+                expected_returncode=1,
+            )
+        )
+
+    # A sub-buffer index which is out of range can still select an element
+    # of `sb_array` within the file, here one which leads to data area 1.
+    out_of_range_index_changes = extractable_buffer_changes(
+        packets={1: make_packet(1)}, sub_buffer_ids=[DATA_AREA_COUNT, 1, 2, 3]
+    )
+    out_of_range_index_changes["backend_pages_offsets"].append(
+        BACKEND_PAGES_OFFSET + ARRAY_ELEMENT_SIZE * DATA_AREA_COUNT
+    )
+    out_of_range_index_changes["sub_buffer_data_offsets"].append(data_area_offset(1))
+
+    per_abi_tests.extend(
+        [
+            Case(
+                "Backend sub-buffer data which ends where extracted data starts is extracted",
+                changes=two_sub_buffers_changes(
+                    [data_area_offset(1), data_area_offset(0)]
+                ),
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [1] * 10 + [0] * 10},
+            ),
+            Case(
+                "Sub-buffer index of the reader's backend sub-buffer is extracted",
+                changes=extractable_buffer_changes(
+                    packets={
+                        READER_DATA_AREA_INDEX: make_packet(READER_DATA_AREA_INDEX)
+                    },
+                    sub_buffer_ids=[READER_DATA_AREA_INDEX, 0, 2, 3],
+                ),
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [READER_DATA_AREA_INDEX] * 10},
+            ),
+            Case(
+                "Sub-buffer index past the backend sub-buffers fails",
+                changes=out_of_range_index_changes,
+                expected_returncode=1,
+            ),
+        ]
+    )
+
     four_packets = {i: make_packet(i) for i in range(4)}
     # The producer has lapped the buffer: the oldest sub-buffer is the second.
     lapped_buffer_configuration = {
@@ -1275,6 +1363,37 @@ if __name__ == "__main__":
                 changes={**discard_mode_configuration, **{"major": 1, "minor": 0}},
                 expected_output_files=["metadata", "data"],
                 expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+            ),
+        ]
+    )
+
+    # Without a reader sub-buffer, the last data area isn't a backend
+    # sub-buffer.
+    discard_mode_reader_index_configuration = {
+        **extractable_buffer_changes(
+            packets={READER_DATA_AREA_INDEX: make_packet(READER_DATA_AREA_INDEX)},
+            sub_buffer_ids=[READER_DATA_AREA_INDEX, 0, 2, 3],
+        ),
+        **{"mode": 1},
+    }
+    tests.extend(
+        [
+            Case(
+                "[ABI 0_0] Discard mode sub-buffer index of the reader's backend sub-buffer fails",
+                changes={
+                    **discard_mode_reader_index_configuration,
+                    **{"major": 0, "minor": 0},
+                },
+                expected_returncode=1,
+            ),
+            Case(
+                "[ABI 1_0] Discard mode sub-buffer index of the reader's backend sub-buffer is extracted",
+                changes={
+                    **discard_mode_reader_index_configuration,
+                    **{"major": 1, "minor": 0},
+                },
+                expected_output_files=["metadata", "data"],
+                expected_event_values={OUTPUT_DIR_TRACE: [READER_DATA_AREA_INDEX] * 10},
             ),
         ]
     )
