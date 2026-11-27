@@ -32,17 +32,35 @@ sys.path.insert(0, str(normand_import_path))
 
 import normand
 
+# Layout of the default buffer file (see ringbuffer_data.normand):
+#
+#   0                     Header, counters, and the commit_hot, buf_wsb,
+#                         and sb arrays
+#   BACKEND_PAGES_OFFSET  Backend pages structures, one per data area
+#   data_area_offset(i)   Data area `i`, from 0 to `NUM_SUBBUF`, the last
+#                         one being of the extra sub-buffer which the
+#                         reader owns
+#   FILE_SIZE             End of file
+WORD_SIZE = 8
 SUBBUF_SIZE = 256
+NUM_SUBBUF = 4
+DATA_AREA_COUNT = NUM_SUBBUF + 1
 # The size is arbitrary, it can be anything >= 8.
 # The template writes one word at the start of each array element, so any
 # element size of at least 8 bytes works.
 ARRAY_ELEMENT_SIZE = 16
 BACKEND_PAGES_OFFSET = 512
 SUBBUF_DATA_OFFSET = 1024
-FILE_SIZE = 2304
 PACKET_HEADER_SIZE = 20
 # Trace which lttng-crash extracts in the output directory itself.
 OUTPUT_DIR_TRACE = "."
+
+
+def data_area_offset(index: int) -> int:
+    return SUBBUF_DATA_OFFSET + SUBBUF_SIZE * index
+
+
+FILE_SIZE = data_area_offset(DATA_AREA_COUNT)
 
 
 def get_metadata_str(byte_order: str = "little") -> str:
@@ -153,10 +171,11 @@ def extractable_buffer_changes(
         # Backend sub-buffer N has backend pages structure N, which gives
         # the offset of data area N.
         "backend_pages_offsets": [
-            BACKEND_PAGES_OFFSET + ARRAY_ELEMENT_SIZE * i for i in range(5)
+            BACKEND_PAGES_OFFSET + ARRAY_ELEMENT_SIZE * i
+            for i in range(DATA_AREA_COUNT)
         ],
         "sub_buffer_data_offsets": [
-            SUBBUF_DATA_OFFSET + SUBBUF_SIZE * i for i in range(5)
+            data_area_offset(i) for i in range(DATA_AREA_COUNT)
         ],
         "packets": packets,
     }
@@ -220,7 +239,7 @@ class Vars(dict):
                 # Default ABI: 1_0
                 "major": 1,
                 "minor": 0,
-                "word_size": 8,  # or 4
+                "word_size": WORD_SIZE,  # or 4
                 "layout_type": 0,
                 #
                 # ABI 0_0 and 1_0
@@ -255,9 +274,9 @@ class Vars(dict):
                 # Provide a valid geometry by default
                 # buf_size == subbuf_size * num_subbuf
                 # subbuf_size & num_subbuf must be powers of 2
-                "buf_size": 1024,
-                "subbuf_size": 256,
-                "num_subbuf": 4,
+                "buf_size": SUBBUF_SIZE * NUM_SUBBUF,
+                "subbuf_size": SUBBUF_SIZE,
+                "num_subbuf": NUM_SUBBUF,
                 "mode": 0,
                 #
                 # Internal variables for testing only, not part of the ABI
