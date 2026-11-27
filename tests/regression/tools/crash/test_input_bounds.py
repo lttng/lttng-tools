@@ -360,6 +360,7 @@ class Case:
         byte_order: ByteOrder = ByteOrder.LITTLE,
         extra_buffer_files: Optional[Dict[str, bytes]] = None,
         prepare_input: Optional[Callable[[pathlib.Path], None]] = None,
+        check_output: Optional[Callable[[pathlib.Path], None]] = None,
     ):
         self.description = description
         self.changes = changes
@@ -375,6 +376,9 @@ class Case:
         self.extra_buffer_files = extra_buffer_files or {}
         # Called with the input directory once its buffer files are written.
         self.prepare_input = prepare_input
+        # Called with the output directory instead of comparing its entries
+        # with `expected_output_files`.
+        self.check_output = check_output
 
     def setup(self, input_dir: pathlib.Path, output_dir: pathlib.Path):
         input_dir.mkdir()
@@ -440,21 +444,24 @@ def test(
 
     logging.info("Process return code: {}".format(p.returncode))
 
-    # Validate the output directory contains the expected files and
-    # directories, at any depth, and no others
-    children = list()
-    for child in output_dir.rglob("*"):
-        children.append(str(child.relative_to(output_dir)))
+    if test_case.check_output is not None:
+        test_case.check_output(output_dir)
+    else:
+        # Validate the output directory contains the expected files and
+        # directories, at any depth, and no others
+        children = list()
+        for child in output_dir.rglob("*"):
+            children.append(str(child.relative_to(output_dir)))
 
-    missing_files = set(test_case.expected_output_files) - set(children)
-    assert (
-        len(missing_files) == 0
-    ), "The following expected output files are missing: {}".format(missing_files)
+        missing_files = set(test_case.expected_output_files) - set(children)
+        assert (
+            len(missing_files) == 0
+        ), "The following expected output files are missing: {}".format(missing_files)
 
-    extra_files = set(children) - set(test_case.expected_output_files)
-    assert (
-        len(extra_files) == 0
-    ), "The following output files are unexpected: {}".format(extra_files)
+        extra_files = set(children) - set(test_case.expected_output_files)
+        assert (
+            len(extra_files) == 0
+        ), "The following output files are unexpected: {}".format(extra_files)
 
     # When a subprocess exists due a to a signal, Python sets the returncode
     # to the signal number and sets the highest bit (to make it negative), e.g.
@@ -539,6 +546,56 @@ if __name__ == "__main__":
     def add_fifo(input_dir: pathlib.Path) -> None:
         os.mkfifo(str(input_dir / "fifo"))
 
+    # Directories of the chain which `add_directory_chain()` creates.
+    chain_directory_count = 20
+
+    # Each directory of the chain has two symbolic links to the next one,
+    # and the last one contains a trace.
+    def add_directory_chain(input_dir: pathlib.Path) -> None:
+        chain = [
+            input_dir.parent / "chain-{}".format(index)
+            for index in range(chain_directory_count)
+        ]
+
+        for directory in chain[:-1]:
+            directory.mkdir()
+
+        write_trace_dir(chain[-1], other_buffer_file())
+
+        for directory, next_directory in zip(chain, chain[1:]):
+            for name in ("a", "b"):
+                (directory / name).symlink_to(next_directory)
+
+        (input_dir / "chain").symlink_to(chain[0])
+
+    # Whichever of `a` and `b` lttng-crash visits first, it skips the other.
+    def check_directory_chain_output(output_dir: pathlib.Path) -> None:
+        top_level_entries = sorted(child.name for child in output_dir.iterdir())
+        assert top_level_entries == [
+            "chain",
+            "data",
+            "metadata",
+        ], "Unexpected output files: {}".format(top_level_entries)
+
+        chain_dirs = [
+            path for path in (output_dir / "chain").rglob("*") if path.is_dir()
+        ]
+        assert (
+            len(chain_dirs) == chain_directory_count - 1
+        ), "Expected {} output directories under `chain`, got {}".format(
+            chain_directory_count - 1, len(chain_dirs)
+        )
+
+        trace_dirs = [path.parent for path in (output_dir / "chain").rglob("metadata")]
+        assert (
+            len(trace_dirs) == 1
+        ), "Expected one extracted chain trace, got {}".format(len(trace_dirs))
+
+        values = read_event_values(trace_dirs[0])
+        assert (
+            values == [1] * 10
+        ), "Unexpected event values of the chain trace: {}".format(values)
+
     nested_output_files = ["metadata", "data", "sub", "sub/metadata", "sub/data"]
     nested_event_values = {OUTPUT_DIR_TRACE: [0] * 10, "sub": [1] * 10}
 
@@ -578,6 +635,13 @@ if __name__ == "__main__":
                 expected_output_files=["metadata", "data"],
                 expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
                 prepare_input=add_fifo,
+            ),
+            Case(
+                "Directory reachable through several paths is extracted once",
+                changes=extractable_buffer_changes(),
+                expected_event_values={OUTPUT_DIR_TRACE: [0] * 10},
+                prepare_input=add_directory_chain,
+                check_output=check_directory_chain_output,
             ),
         ]
     )
