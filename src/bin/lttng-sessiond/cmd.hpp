@@ -16,6 +16,7 @@
 #include "snapshot-output.hpp"
 
 #include <common/ctl/memory.hpp>
+#include <common/string-utils/c-string-view.hpp>
 #include <common/trace-chunk.hpp>
 #include <common/tracker.hpp>
 
@@ -54,7 +55,7 @@ int cmd_destroy_session(const ltt_session::locked_ref& session, int *sock_fd);
 /* Channel commands */
 int cmd_disable_channel(const ltt_session::locked_ref& session,
 			enum lttng_domain_type domain,
-			char *channel_name);
+			lttng::c_string_view channel_name);
 int cmd_enable_channel(struct command_ctx *cmd_ctx, ltt_session::locked_ref& session, int sock);
 
 /* Map channel commands */

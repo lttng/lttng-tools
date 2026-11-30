@@ -1621,8 +1621,28 @@ error:
  */
 int cmd_disable_channel(const ltt_session::locked_ref& session,
 			enum lttng_domain_type domain,
-			char *channel_name)
+			const lttng::c_string_view channel_name)
 {
+	/* An agent domain only has its default channel, like on creation. */
+	const auto agent_channel_name = [domain]() -> lttng::c_string_view {
+		switch (domain) {
+		case LTTNG_DOMAIN_JUL:
+			return DEFAULT_JUL_CHANNEL_NAME;
+		case LTTNG_DOMAIN_LOG4J:
+			return DEFAULT_LOG4J_CHANNEL_NAME;
+		case LTTNG_DOMAIN_LOG4J2:
+			return DEFAULT_LOG4J2_CHANNEL_NAME;
+		case LTTNG_DOMAIN_PYTHON:
+			return DEFAULT_PYTHON_CHANNEL_NAME;
+		default:
+			return {};
+		}
+	}();
+
+	if (agent_channel_name && channel_name != agent_channel_name) {
+		return LTTNG_ERR_INVALID_CHANNEL_NAME;
+	}
+
 	lsc::domain& target_domain =
 		session->get_domain(lttng::get_domain_class_from_lttng_domain_type(domain));
 
@@ -1642,6 +1662,10 @@ int cmd_disable_channel(const ltt_session::locked_ref& session,
 		break;
 	}
 	case LTTNG_DOMAIN_UST:
+	case LTTNG_DOMAIN_JUL:
+	case LTTNG_DOMAIN_LOG4J:
+	case LTTNG_DOMAIN_LOG4J2:
+	case LTTNG_DOMAIN_PYTHON:
 	{
 		if (!channel_config.is_enabled) {
 			return LTTNG_OK;
