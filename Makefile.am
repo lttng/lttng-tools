@@ -45,6 +45,7 @@ EXTRA_DIST = CLAUDE.md \
 	     LICENSES/LGPL-2.1-only.txt \
 	     LICENSES/LGPL-2.1-or-later.txt \
 	     LICENSES/MIT.txt \
+	     SECURITY.md \
 	     version \
 	     $(TEST_DEPS)
 
