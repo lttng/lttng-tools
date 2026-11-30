@@ -144,7 +144,11 @@ def test_enable_channel_create(
 
         # We expect only one channel to exist
         assert channel_count == 1
-        assert channels_head[0].enabled == (1 if enabled else 0)
+
+        # lttng_enable_channel() ignores `enabled` and always enables a new channel.
+        assert (
+            channels_head[0].enabled == 1
+        ), "Channel created with enabled={} is not enabled".format(int(enabled))
 
     tap.ok(
         "test_enable_channel_create enabled={}, domain={} passed".format(
