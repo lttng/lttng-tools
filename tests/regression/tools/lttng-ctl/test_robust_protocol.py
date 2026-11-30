@@ -109,9 +109,13 @@ def test_simple(tap, test_env, session):
     app.trace()
     app.wait_for_exit()
 
-    session.rotate()
+    archive_location = session.rotate()
+    if not isinstance(archive_location, lttngtest.LocalTraceArchiveLocation):
+        raise RuntimeError(
+            "Expected a local trace archive location, got `{}`".format(archive_location)
+        )
 
-    validate_trace(str(session.output.path))
+    validate_trace(str(archive_location.path))
 
 
 if __name__ == "__main__":
