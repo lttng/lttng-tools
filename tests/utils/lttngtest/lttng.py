@@ -575,6 +575,17 @@ class _Channel(lttngctl.Channel):
             )
         )
 
+    def disable(self):
+        # type: () -> None
+        domain_option_name = _get_domain_option_name(self.domain)
+        self._client._run_cmd(
+            "disable-channel --session {session_name} --{domain_option_name} {channel_name}".format(
+                session_name=shlex.quote(self._session.name),
+                domain_option_name=domain_option_name,
+                channel_name=shlex.quote(self.name),
+            )
+        )
+
     @property
     def name(self):
         # type: () -> str
@@ -585,9 +596,8 @@ class _Channel(lttngctl.Channel):
         # type: () -> lttngctl.TracingDomain
         return self._domain
 
-    @property
-    def recording_rules(self):
-        # type: () -> Iterator[lttngctl.EventRule]
+    def _get_mi_channel(self):
+        # type: () -> xml.etree.ElementTree.Element
         target_domain = self._session._get_mi_domain(self.domain)
 
         if target_domain is None:
@@ -597,18 +607,28 @@ class _Channel(lttngctl.Channel):
                 )
             )
 
-        target_channel = None
         for channel in LTTngClient._mi_get_in_element(target_domain, "channels"):
             if LTTngClient._mi_get_in_element(channel, "name").text == self.name:
-                target_channel = channel
-                break
+                return channel
 
-        if target_channel is None:
-            raise ChannelNotFound(
-                "Failed to find channel `{channel_name}`: no such channel in target domain".format(
-                    channel_name=self.name
-                )
+        raise ChannelNotFound(
+            "Failed to find channel `{channel_name}`: no such channel in target domain".format(
+                channel_name=self.name
             )
+        )
+
+    @property
+    def is_enabled(self):
+        # type: () -> bool
+        return (
+            LTTngClient._mi_get_in_element(self._get_mi_channel(), "enabled").text
+            == "true"
+        )
+
+    @property
+    def recording_rules(self):
+        # type: () -> Iterator[lttngctl.EventRule]
+        target_channel = self._get_mi_channel()
 
         tracepoint_event_rule_class = _get_tracepoint_event_rule_class_from_domain_type(
             self.domain

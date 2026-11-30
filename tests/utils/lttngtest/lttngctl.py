@@ -1391,6 +1391,17 @@ class Channel(abc.ABC):
         """Disable all recording rules in this channel."""
         raise NotImplementedError
 
+    @abc.abstractmethod
+    def disable(self):
+        # type: () -> None
+        raise NotImplementedError
+
+    @property
+    @abc.abstractmethod
+    def is_enabled(self):
+        # type: () -> bool
+        raise NotImplementedError
+
     @property
     @abc.abstractmethod
     def recording_rules(self):
