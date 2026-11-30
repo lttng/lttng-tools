@@ -848,6 +848,94 @@ def test_agent_log_level_save_load(tap, test_env, client, domain):
     return True
 
 
+def test_disabled_channel_save_load(tap, test_env, client, domain):
+    """
+    Test that a disabled channel is restored in its disabled state.
+
+    lttng_enable_channel() always creates an enabled channel, so the
+    session loader must disable it explicitly.
+    """
+    output_dir = test_env.create_temporary_directory("trace")
+
+    session = client.create_session(
+        output=lttngtest.LocalSessionOutputLocation(output_dir)
+    )
+    session_name = session.name
+
+    enabled_channel = session.add_channel(domain, channel_name="enabled_chan")
+    disabled_channel = session.add_channel(domain, channel_name="disabled_chan")
+    disabled_channel.disable()
+
+    client.save_sessions(session_name=session_name)
+    session.destroy()
+    client.load_sessions(session_name=session_name)
+
+    loaded_session = _find_session_by_name(client, session_name)
+    if loaded_session is None:
+        tap.diagnostic("Session '{}' not found after load".format(session_name))
+        return False
+
+    if not loaded_session.channel(domain, enabled_channel.name).is_enabled:
+        tap.diagnostic("Enabled channel is disabled after load")
+        return False
+
+    if loaded_session.channel(domain, disabled_channel.name).is_enabled:
+        tap.diagnostic("Disabled channel is enabled after load")
+        return False
+
+    client.destroy_session_by_name(session_name)
+
+    return True
+
+
+def test_disabled_agent_channel_save_load(tap, test_env, client, domain):
+    """
+    Test that a disabled agent channel is restored in its disabled state.
+
+    The session daemon only disables agent channels through the UST domain.
+    """
+    event_rule_map = {
+        lttngtest.TracingDomain.JUL: lttngtest.lttngctl.JULTracepointEventRule,
+        lttngtest.TracingDomain.Log4j: lttngtest.lttngctl.Log4jTracepointEventRule,
+        lttngtest.TracingDomain.Log4j2: lttngtest.lttngctl.Log4j2TracepointEventRule,
+        lttngtest.TracingDomain.Python: lttngtest.lttngctl.PythonTracepointEventRule,
+    }
+    channel_name = "lttng_{}_channel".format(
+        {
+            lttngtest.TracingDomain.JUL: "jul",
+            lttngtest.TracingDomain.Log4j: "log4j",
+            lttngtest.TracingDomain.Log4j2: "log4j2",
+            lttngtest.TracingDomain.Python: "python",
+        }[domain]
+    )
+    output_dir = test_env.create_temporary_directory("trace")
+
+    session = client.create_session(
+        output=lttngtest.LocalSessionOutputLocation(output_dir)
+    )
+    session_name = session.name
+
+    session.add_recording_rule(domain, event_rule_map[domain]("my.logger.event"))
+    session.channel(lttngtest.TracingDomain.User, channel_name).disable()
+
+    client.save_sessions(session_name=session_name)
+    session.destroy()
+    client.load_sessions(session_name=session_name)
+
+    loaded_session = _find_session_by_name(client, session_name)
+    if loaded_session is None:
+        tap.diagnostic("Session '{}' not found after load".format(session_name))
+        return False
+
+    if loaded_session.channel(lttngtest.TracingDomain.User, channel_name).is_enabled:
+        tap.diagnostic("Disabled {} channel is enabled after load".format(domain.name))
+        return False
+
+    client.destroy_session_by_name(session_name)
+
+    return True
+
+
 def run_test(tap, test_env, test_func, test_name, **kwargs):
     """Run a single test with proper exception handling."""
     try:
@@ -876,6 +964,11 @@ if __name__ == "__main__":
         ),
         ("UST log level save/load", test_ust_log_level_save_load, {}),
         ("UST VPID tracker save/load", test_ust_vpid_tracker_save_load, {}),
+        (
+            "UST disabled channel save/load",
+            test_disabled_channel_save_load,
+            {"domain": lttngtest.TracingDomain.User},
+        ),
     ]
 
     # Tests for agent domains (need tracing daemon but not root)
@@ -920,6 +1013,26 @@ if __name__ == "__main__":
             test_agent_log_level_save_load,
             {"domain": lttngtest.TracingDomain.Python},
         ),
+        (
+            "JUL disabled agent channel save/load",
+            test_disabled_agent_channel_save_load,
+            {"domain": lttngtest.TracingDomain.JUL},
+        ),
+        (
+            "LOG4J disabled agent channel save/load",
+            test_disabled_agent_channel_save_load,
+            {"domain": lttngtest.TracingDomain.Log4j},
+        ),
+        (
+            "LOG4J2 disabled agent channel save/load",
+            test_disabled_agent_channel_save_load,
+            {"domain": lttngtest.TracingDomain.Log4j2},
+        ),
+        (
+            "PYTHON disabled agent channel save/load",
+            test_disabled_agent_channel_save_load,
+            {"domain": lttngtest.TracingDomain.Python},
+        ),
     ]
 
     # Tests requiring root privileges
@@ -935,6 +1048,11 @@ if __name__ == "__main__":
             "Kernel kprobe/function save/load",
             test_kernel_kprobe_function_save_load,
             {},
+        ),
+        (
+            "Kernel disabled channel save/load",
+            test_disabled_channel_save_load,
+            {"domain": lttngtest.TracingDomain.Kernel},
         ),
     ]
 
