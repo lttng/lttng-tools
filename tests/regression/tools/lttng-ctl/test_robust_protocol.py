@@ -61,9 +61,9 @@ def test_simple(tap, test_env, session):
     app.trace()
     app.wait_for_exit()
 
-    session.rotate()
+    archive_path = session.rotate()
 
-    lttngtest.validate_trace(str(session.output.path))
+    lttngtest.validate_trace(str(archive_path))
 
 
 if __name__ == "__main__":
