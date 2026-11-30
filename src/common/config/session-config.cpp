@@ -3331,6 +3331,9 @@ int process_domain_node(xmlNodePtr domain_node, const char *session_name)
 			goto end;
 		}
 
+		/* The `enabled` element is optional and defaults to true. */
+		channel->enabled = 1;
+
 		for (channel_attr_node = xmlFirstElementChild(node); channel_attr_node;
 		     channel_attr_node = xmlNextElementSibling(channel_attr_node)) {
 			ret = process_channel_attr_node(
@@ -3343,6 +3346,13 @@ int process_domain_node(xmlNodePtr domain_node, const char *session_name)
 		ret = lttng_enable_channel(handle, channel);
 		if (ret < 0) {
 			goto end;
+		}
+
+		if (!channel->enabled) {
+			ret = lttng_disable_channel(handle, channel->name);
+			if (ret < 0) {
+				goto end;
+			}
 		}
 
 		/* Restore the original channel domain. */

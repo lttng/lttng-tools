@@ -2699,7 +2699,6 @@ enum lttng_error_code cmd_enable_channel_internal(ltt_session::locked_ref& sessi
 
 	/* Extract all channel properties needed to initialize the channel. */
 	auto name = std::string(channel_attr.name[0] ? channel_attr.name : DEFAULT_CHANNEL_NAME);
-	const auto is_enabled = !!channel_attr.enabled;
 	const auto buffer_full_policy = [&session](int overwrite_value) {
 		switch (overwrite_value) {
 		case -1:
@@ -2790,8 +2789,8 @@ enum lttng_error_code cmd_enable_channel_internal(ltt_session::locked_ref& sessi
 		channel_was_already_enabled = existing_channel.is_enabled;
 		existing_channel.enable();
 	} catch (const lttng::sessiond::config::exceptions::channel_not_found_error& ex) {
-		/* Channel doesn't exist, create it. */
-		target_domain.add_channel(is_enabled,
+		/* Channel doesn't exist, create it. A new channel is always enabled initially. */
+		target_domain.add_channel(true,
 					  std::move(name),
 					  buffer_full_policy,
 					  buffer_consumption_backend,

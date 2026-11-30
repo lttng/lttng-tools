@@ -273,6 +273,10 @@ struct lttng_channel {
 	@brief
 	    1 if this \lt_obj_channel is enabled, or 0 otherwise.
 
+	This is a read-only member: lttng_enable_channel() always creates
+	an enabled event record channel. Disable it after creation with
+	lttng_disable_channel() if needed.
+
 	@sa lttng_enable_channel() --
 	    Creates or enables an event record channel.
 	@sa lttng_disable_channel() --
@@ -405,7 +409,7 @@ This function, depending on \lt_p{channel->name}:
   <dt>Otherwise
   <dd>
     Creates and enables a new event record channel, considering all the properties of
-    \lt_p{channel}.
+    \lt_p{channel} except \lt_p{channel->enabled}.
 </dl>
 
 @param[in] handle
