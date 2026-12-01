@@ -187,7 +187,8 @@ inline constexpr bool comparable_with_c_string_view = lttng::traits::
  * • `std::string`
  * • `c_string_view`
  *
- * Both `lhs` and `rhs` must not have an underlying `nullptr` raw data.
+ * An operand of which the underlying raw data is `nullptr` is only equal
+ * to another such operand (not to an empty string).
  */
 template <typename LhsT,
 	  typename RhsT,
@@ -216,7 +217,8 @@ bool operator==(LhsT&& lhs, RhsT&& rhs) noexcept
  * • `std::string`
  * • `c_string_view`
  *
- * Both `lhs` and `rhs` must not have an underlying `nullptr` raw data.
+ * An operand of which the underlying raw data is `nullptr` is only equal
+ * to another such operand (not to an empty string).
  */
 template <typename LhsT,
 	  typename RhsT,
