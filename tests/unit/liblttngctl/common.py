@@ -56,6 +56,13 @@ def get_channel_instance(domain_instance=None):
     return lttng.lttng_channel_create(domain_instance)
 
 
+def error_message(err):
+    """
+    Returns the message of the liblttng-ctl error code `err`.
+    """
+    return ctypes.cast(lttng.lttng_strerror(err), ctypes.c_char_p).value.decode()
+
+
 def test_enable_channel_create(
     tap,
     test_env,
@@ -119,9 +126,7 @@ def test_enable_channel_create(
         channel_instance.enabled = 1 if enabled else 0
         err = lttng.lttng_enable_channel(handle, ctypes.pointer(channel_instance))
         assert err == 0, "Channel creation failed: {} (err={})".format(
-            (ctypes.cast(lttng.lttng_strerror(-err), ctypes.c_char_p).value).decode(
-                "utf-8"
-            ),
+            error_message(err),
             err,
         )
 
