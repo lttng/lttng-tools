@@ -166,9 +166,14 @@ inline const char *as_const_char_ptr(const char *const val) noexcept
 	return val;
 }
 
+inline const char *as_const_char_ptr(char *const val) noexcept
+{
+	return val;
+}
+
 template <typename StrT>
-inline constexpr bool comparable_with_c_string_view =
-	lttng::traits::is_one_of<std::decay_t<StrT>, c_string_view, std::string, const char *>;
+inline constexpr bool comparable_with_c_string_view = lttng::traits::
+	is_one_of<std::decay_t<StrT>, c_string_view, std::string, const char *, char *>;
 
 } /* namespace internal */
 
@@ -178,6 +183,7 @@ inline constexpr bool comparable_with_c_string_view =
  * `LhsT` and `RhsT` may be any of:
  *
  * • `const char *`
+ * • `char *`
  * • `std::string`
  * • `c_string_view`
  *
@@ -206,6 +212,7 @@ bool operator==(LhsT&& lhs, RhsT&& rhs) noexcept
  * `LhsT` and `RhsT` may be any of:
  *
  * • `const char *`
+ * • `char *`
  * • `std::string`
  * • `c_string_view`
  *
