@@ -1577,6 +1577,12 @@ skip_domain:
 	}
 	case LTTCOMM_SESSIOND_COMMAND_DISABLE_CHANNEL:
 	{
+		if (strnlen(cmd_ctx->lsm.u.disable.channel_name,
+			    sizeof(cmd_ctx->lsm.u.disable.channel_name)) ==
+		    sizeof(cmd_ctx->lsm.u.disable.channel_name)) {
+			LTTNG_THROW_INVALID_ARGUMENT_ERROR("Channel name is not null-terminated");
+		}
+
 		try {
 			ret = cmd_disable_channel(*target_session,
 						  cmd_ctx->lsm.domain.type,
