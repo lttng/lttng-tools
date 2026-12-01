@@ -2477,12 +2477,24 @@ enum lttng_error_code cmd_enable_channel_internal(ltt_session::locked_ref& sessi
 	case LTTNG_DOMAIN_LOG4J:
 	case LTTNG_DOMAIN_LOG4J2:
 	case LTTNG_DOMAIN_PYTHON:
+	{
 		if (!agent_tracing_is_enabled()) {
 			DBG("Attempted to enable a channel in an agent domain but the agent thread is not running");
 			return LTTNG_ERR_AGENT_TRACING_DISABLED;
 		}
 
+		const auto expected_name = lttng::get_default_agent_channel_name(
+			lttng::get_domain_class_from_lttng_domain_type(domain->type));
+		if (new_channel_attr->name != expected_name) {
+			WARN_FMT(
+				"Invalid name used when enabling agent domain channel: channel_name=`{}`, expected=`{}`",
+				new_channel_attr->name,
+				expected_name);
+			return LTTNG_ERR_INVALID_CHANNEL_NAME;
+		}
+
 		break;
+	}
 	default:
 		return LTTNG_ERR_UNKNOWN_DOMAIN;
 	}
@@ -2830,21 +2842,6 @@ enum lttng_error_code cmd_enable_channel_internal(ltt_session::locked_ref& sessi
 	case LTTNG_DOMAIN_LOG4J2:
 	case LTTNG_DOMAIN_PYTHON:
 	{
-		/*
-		 * FIXME
-		 *
-		 * Current agent implementation limitations force us to allow
-		 * only one channel at once in "agent" subdomains. Each
-		 * subdomain has a default channel name which must be strictly
-		 * adhered to.
-		 */
-		if (domain->type != LTTNG_DOMAIN_UST &&
-		    new_channel_attr->name !=
-			    lttng::get_default_agent_channel_name(
-				    lttng::get_domain_class_from_lttng_domain_type(domain->type))) {
-			return LTTNG_ERR_INVALID_CHANNEL_NAME;
-		}
-
 		auto& orchestrator = session->get_ust_orchestrator();
 
 		if (channel_is_new) {
