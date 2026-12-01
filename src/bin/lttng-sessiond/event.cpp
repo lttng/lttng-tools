@@ -19,6 +19,7 @@
 #include <common/bytecode/bytecode.hpp>
 #include <common/compat/errno.hpp>
 #include <common/context.hpp>
+#include <common/domain.hpp>
 #include <common/error.hpp>
 #include <common/filter.hpp>
 #include <common/format.hpp>
@@ -443,15 +444,15 @@ int event_agent_disable_one(lttng::sessiond::ust::domain_orchestrator& orchestra
 		goto end;
 	}
 
-	if (agt->domain == LTTNG_DOMAIN_JUL) {
-		ust_channel_name = DEFAULT_JUL_CHANNEL_NAME;
-	} else if (agt->domain == LTTNG_DOMAIN_LOG4J) {
-		ust_channel_name = DEFAULT_LOG4J_CHANNEL_NAME;
-	} else if (agt->domain == LTTNG_DOMAIN_LOG4J2) {
-		ust_channel_name = DEFAULT_LOG4J2_CHANNEL_NAME;
-	} else if (agt->domain == LTTNG_DOMAIN_PYTHON) {
-		ust_channel_name = DEFAULT_PYTHON_CHANNEL_NAME;
-	} else {
+	switch (agt->domain) {
+	case LTTNG_DOMAIN_JUL:
+	case LTTNG_DOMAIN_LOG4J:
+	case LTTNG_DOMAIN_LOG4J2:
+	case LTTNG_DOMAIN_PYTHON:
+		ust_channel_name = lttng::get_default_agent_channel_name(
+			lttng::get_domain_class_from_lttng_domain_type(agt->domain));
+		break;
+	default:
 		ret = LTTNG_ERR_INVALID;
 		goto error;
 	}

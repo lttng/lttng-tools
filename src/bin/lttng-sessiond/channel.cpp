@@ -15,6 +15,7 @@
 
 #include <common/common.hpp>
 #include <common/defaults.hpp>
+#include <common/domain.hpp>
 #include <common/sessiond-comm/sessiond-comm.hpp>
 
 #include <inttypes.h>
@@ -60,19 +61,13 @@ lttng::ctl::lttng_channel_uptr channel_new_default_attr(lttng_domain_type dom,
 		extended_attr->preallocation_policy = DEFAULT_CHANNEL_PREALLOCATION_POLICY;
 		break;
 	case LTTNG_DOMAIN_JUL:
-		channel_name = DEFAULT_JUL_CHANNEL_NAME;
-		goto common_ust;
 	case LTTNG_DOMAIN_LOG4J:
-		channel_name = DEFAULT_LOG4J_CHANNEL_NAME;
-		goto common_ust;
 	case LTTNG_DOMAIN_LOG4J2:
-		channel_name = DEFAULT_LOG4J2_CHANNEL_NAME;
-		goto common_ust;
 	case LTTNG_DOMAIN_PYTHON:
-		channel_name = DEFAULT_PYTHON_CHANNEL_NAME;
-		goto common_ust;
+		channel_name = lttng::get_default_agent_channel_name(
+			lttng::get_domain_class_from_lttng_domain_type(dom));
+		[[fallthrough]];
 	case LTTNG_DOMAIN_UST:
-	common_ust:
 		switch (type) {
 		case LTTNG_BUFFER_PER_UID:
 			chan->attr.subbuf_size = default_get_ust_uid_channel_subbuf_size();

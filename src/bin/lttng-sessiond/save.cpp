@@ -1347,14 +1347,6 @@ const char *get_buffer_type_string_for_domain(const lsc::domain& domain, const l
 	return config_buffer_type_per_uid;
 }
 
-bool is_internal_channel(const lttng::c_string_view channel_name) noexcept
-{
-	return channel_name == DEFAULT_JUL_CHANNEL_NAME ||
-		channel_name == DEFAULT_LOG4J_CHANNEL_NAME ||
-		channel_name == DEFAULT_LOG4J2_CHANNEL_NAME ||
-		channel_name == DEFAULT_PYTHON_CHANNEL_NAME;
-}
-
 /*
  * Save a single map channel.
  *
@@ -1450,7 +1442,7 @@ void save_domain_from_config(session_config::writer& writer,
 	writer.open_element(config_element_channels);
 
 	for (const auto& channel_config : domain.recording_channels()) {
-		if (is_internal_channel(channel_config.name)) {
+		if (lttng::is_default_agent_channel_name(channel_config.name)) {
 			/* Skip internal agent channels. */
 			continue;
 		}
@@ -1467,25 +1459,6 @@ void save_domain_from_config(session_config::writer& writer,
 
 	/* Close domain element */
 	writer.close_element();
-}
-
-/*
- * Get the default channel name for an agent domain.
- */
-const char *get_agent_domain_default_channel_name(lttng::domain_class domain_class) noexcept
-{
-	switch (domain_class) {
-	case lttng::domain_class::JAVA_UTIL_LOGGING:
-		return DEFAULT_JUL_CHANNEL_NAME;
-	case lttng::domain_class::LOG4J:
-		return DEFAULT_LOG4J_CHANNEL_NAME;
-	case lttng::domain_class::LOG4J2:
-		return DEFAULT_LOG4J2_CHANNEL_NAME;
-	case lttng::domain_class::PYTHON_LOGGING:
-		return DEFAULT_PYTHON_CHANNEL_NAME;
-	default:
-		std::abort();
-	}
 }
 
 /*
@@ -1515,7 +1488,7 @@ const lsc::recording_channel_configuration *
 get_agent_domain_default_channel(const lsc::domain& user_space_domain,
 				 lttng::domain_class agent_domain_class)
 {
-	const char *channel_name = get_agent_domain_default_channel_name(agent_domain_class);
+	const auto channel_name = lttng::get_default_agent_channel_name(agent_domain_class);
 	try {
 		return &user_space_domain.get_channel(channel_name);
 	} catch (const lsc::exceptions::channel_not_found_error&) {

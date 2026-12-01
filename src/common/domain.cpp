@@ -9,8 +9,11 @@
 #include "lttng/domain-internal.hpp"
 #include "lttng/lttng-error.h"
 
+#include <common/defaults.hpp>
 #include <common/domain.hpp>
 #include <common/exception.hpp>
+
+#include <cstdlib>
 
 enum lttng_error_code lttng_domain_type_parse(const char *str, enum lttng_domain_type *domain_type)
 {
@@ -82,4 +85,32 @@ lttng::get_domain_class_from_lttng_domain_type(enum lttng_domain_type domain_typ
 		LTTNG_THROW_INVALID_ARGUMENT_ERROR(
 			"No suitable conversion exists from lttng_domain_type enum to lttng::domain_class");
 	}
+}
+
+lttng::c_string_view
+lttng::get_default_agent_channel_name(const lttng::domain_class domain) noexcept
+{
+	switch (domain) {
+	case lttng::domain_class::JAVA_UTIL_LOGGING:
+		return DEFAULT_JUL_CHANNEL_NAME;
+	case lttng::domain_class::LOG4J:
+		return DEFAULT_LOG4J_CHANNEL_NAME;
+	case lttng::domain_class::LOG4J2:
+		return DEFAULT_LOG4J2_CHANNEL_NAME;
+	case lttng::domain_class::PYTHON_LOGGING:
+		return DEFAULT_PYTHON_CHANNEL_NAME;
+	case lttng::domain_class::USER_SPACE:
+	case lttng::domain_class::KERNEL_SPACE:
+		break;
+	}
+
+	std::abort();
+}
+
+bool lttng::is_default_agent_channel_name(const lttng::c_string_view channel_name) noexcept
+{
+	return channel_name == DEFAULT_JUL_CHANNEL_NAME ||
+		channel_name == DEFAULT_LOG4J_CHANNEL_NAME ||
+		channel_name == DEFAULT_LOG4J2_CHANNEL_NAME ||
+		channel_name == DEFAULT_PYTHON_CHANNEL_NAME;
 }

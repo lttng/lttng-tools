@@ -9,6 +9,7 @@
 #define LTTNG_DOMAIN_HPP
 
 #include <common/format.hpp>
+#include <common/string-utils/c-string-view.hpp>
 
 #include <lttng/lttng.h>
 
@@ -41,6 +42,10 @@ inline bool is_agent_domain(domain_class domain) noexcept
 
 	return false;
 }
+
+lttng::c_string_view get_default_agent_channel_name(domain_class domain) noexcept;
+
+bool is_default_agent_channel_name(lttng::c_string_view channel_name) noexcept;
 } /* namespace lttng */
 
 /*

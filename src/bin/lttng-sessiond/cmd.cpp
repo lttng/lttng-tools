@@ -45,6 +45,7 @@
 #include <common/compat/string.hpp>
 #include <common/ctl/format.hpp>
 #include <common/defaults.hpp>
+#include <common/domain.hpp>
 #include <common/dynamic-buffer.hpp>
 #include <common/exception.hpp>
 #include <common/format.hpp>
@@ -153,18 +154,6 @@ struct destroy_completion_handler {
  */
 pthread_mutex_t relayd_net_seq_idx_lock = PTHREAD_MUTEX_INITIALIZER;
 uint64_t relayd_net_seq_idx;
-
-/*
- * Return true if the channel name corresponds to an agent sub-domain
- * (JUL, Log4j, Log4j2, Python) rather than a plain UST channel.
- */
-bool is_agent_channel_name(lttng::c_string_view channel_name)
-{
-	return channel_name == DEFAULT_JUL_CHANNEL_NAME ||
-		channel_name == DEFAULT_LOG4J_CHANNEL_NAME ||
-		channel_name == DEFAULT_LOG4J2_CHANNEL_NAME ||
-		channel_name == DEFAULT_PYTHON_CHANNEL_NAME;
-}
 
 /*
  * Convert lttng_tracking_policy to the new tracking_policy enum.
@@ -1620,28 +1609,14 @@ int cmd_disable_channel(const ltt_session::locked_ref& session,
 			enum lttng_domain_type domain,
 			const lttng::c_string_view channel_name)
 {
-	/* An agent domain only has its default channel, like on creation. */
-	const auto agent_channel_name = [domain]() -> lttng::c_string_view {
-		switch (domain) {
-		case LTTNG_DOMAIN_JUL:
-			return DEFAULT_JUL_CHANNEL_NAME;
-		case LTTNG_DOMAIN_LOG4J:
-			return DEFAULT_LOG4J_CHANNEL_NAME;
-		case LTTNG_DOMAIN_LOG4J2:
-			return DEFAULT_LOG4J2_CHANNEL_NAME;
-		case LTTNG_DOMAIN_PYTHON:
-			return DEFAULT_PYTHON_CHANNEL_NAME;
-		default:
-			return {};
-		}
-	}();
+	const auto domain_class = lttng::get_domain_class_from_lttng_domain_type(domain);
 
-	if (agent_channel_name && channel_name != agent_channel_name) {
+	if (lttng::is_agent_domain(domain_class) &&
+	    channel_name != lttng::get_default_agent_channel_name(domain_class)) {
 		return LTTNG_ERR_INVALID_CHANNEL_NAME;
 	}
 
-	lsc::domain& target_domain =
-		session->get_domain(lttng::get_domain_class_from_lttng_domain_type(domain));
+	lsc::domain& target_domain = session->get_domain(domain_class);
 
 	/* Throws if not found. */
 	auto& channel_config = target_domain.get_channel(channel_name);
@@ -2863,30 +2838,11 @@ enum lttng_error_code cmd_enable_channel_internal(ltt_session::locked_ref& sessi
 		 * subdomain has a default channel name which must be strictly
 		 * adhered to.
 		 */
-		if (domain->type == LTTNG_DOMAIN_JUL) {
-			if (strncmp(new_channel_attr->name,
-				    DEFAULT_JUL_CHANNEL_NAME,
-				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
-				return LTTNG_ERR_INVALID_CHANNEL_NAME;
-			}
-		} else if (domain->type == LTTNG_DOMAIN_LOG4J) {
-			if (strncmp(new_channel_attr->name,
-				    DEFAULT_LOG4J_CHANNEL_NAME,
-				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
-				return LTTNG_ERR_INVALID_CHANNEL_NAME;
-			}
-		} else if (domain->type == LTTNG_DOMAIN_LOG4J2) {
-			if (strncmp(new_channel_attr->name,
-				    DEFAULT_LOG4J2_CHANNEL_NAME,
-				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
-				return LTTNG_ERR_INVALID_CHANNEL_NAME;
-			}
-		} else if (domain->type == LTTNG_DOMAIN_PYTHON) {
-			if (strncmp(new_channel_attr->name,
-				    DEFAULT_PYTHON_CHANNEL_NAME,
-				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
-				return LTTNG_ERR_INVALID_CHANNEL_NAME;
-			}
+		if (domain->type != LTTNG_DOMAIN_UST &&
+		    new_channel_attr->name !=
+			    lttng::get_default_agent_channel_name(
+				    lttng::get_domain_class_from_lttng_domain_type(domain->type))) {
+			return LTTNG_ERR_INVALID_CHANNEL_NAME;
 		}
 
 		auto& orchestrator = session->get_ust_orchestrator();
@@ -3295,16 +3251,12 @@ lttng_error_code cmd_disable_event(struct command_ctx *cmd_ctx,
 	if (channel_name[0] == '\0') {
 		switch (cmd_ctx->lsm.domain.type) {
 		case LTTNG_DOMAIN_LOG4J:
-			channel_name = DEFAULT_LOG4J_CHANNEL_NAME;
-			break;
 		case LTTNG_DOMAIN_LOG4J2:
-			channel_name = DEFAULT_LOG4J2_CHANNEL_NAME;
-			break;
 		case LTTNG_DOMAIN_JUL:
-			channel_name = DEFAULT_JUL_CHANNEL_NAME;
-			break;
 		case LTTNG_DOMAIN_PYTHON:
-			channel_name = DEFAULT_PYTHON_CHANNEL_NAME;
+			channel_name = lttng::get_default_agent_channel_name(
+				lttng::get_domain_class_from_lttng_domain_type(
+					cmd_ctx->lsm.domain.type));
 			break;
 		default:
 			channel_name = DEFAULT_CHANNEL_NAME;
@@ -3589,20 +3541,10 @@ int cmd_add_context(struct command_ctx *cmd_ctx,
 		 * a name is provided but does not match the expected channel
 		 * name, return an error.
 		 */
-		if (domain_type == LTTNG_DOMAIN_JUL && *channel_name &&
-		    strcmp(channel_name, DEFAULT_JUL_CHANNEL_NAME) != 0) {
-			ret = LTTNG_ERR_UST_CHAN_NOT_FOUND;
-			goto error;
-		} else if (domain_type == LTTNG_DOMAIN_LOG4J && *channel_name &&
-			   strcmp(channel_name, DEFAULT_LOG4J_CHANNEL_NAME) != 0) {
-			ret = LTTNG_ERR_UST_CHAN_NOT_FOUND;
-			goto error;
-		} else if (domain_type == LTTNG_DOMAIN_LOG4J2 && *channel_name &&
-			   strcmp(channel_name, DEFAULT_LOG4J2_CHANNEL_NAME) != 0) {
-			ret = LTTNG_ERR_UST_CHAN_NOT_FOUND;
-			goto error;
-		} else if (domain_type == LTTNG_DOMAIN_PYTHON && *channel_name &&
-			   strcmp(channel_name, DEFAULT_PYTHON_CHANNEL_NAME) != 0) {
+		if (*channel_name &&
+		    channel_name !=
+			    lttng::get_default_agent_channel_name(
+				    lttng::get_domain_class_from_lttng_domain_type(domain_type))) {
 			ret = LTTNG_ERR_UST_CHAN_NOT_FOUND;
 			goto error;
 		}
@@ -3950,7 +3892,8 @@ lttng_error_code _cmd_enable_event(ltt_session::locked_ref& locked_session,
 			}
 		}
 
-		if (is_agent_channel_name(user_visible_channel_name) && !internal_event) {
+		if (lttng::is_default_agent_channel_name(user_visible_channel_name) &&
+		    !internal_event) {
 			/*
 			 * Don't allow users to add UST events to channels which
 			 * are assigned to a userspace subdomain (JUL, Log4J,
@@ -4071,23 +4014,8 @@ lttng_error_code _cmd_enable_event(ltt_session::locked_ref& locked_session,
 		memcpy(&tmp_dom, domain, sizeof(tmp_dom));
 		tmp_dom.type = LTTNG_DOMAIN_UST;
 
-		switch (domain->type) {
-		case LTTNG_DOMAIN_LOG4J:
-			default_chan_name = DEFAULT_LOG4J_CHANNEL_NAME;
-			break;
-		case LTTNG_DOMAIN_LOG4J2:
-			default_chan_name = DEFAULT_LOG4J2_CHANNEL_NAME;
-			break;
-		case LTTNG_DOMAIN_JUL:
-			default_chan_name = DEFAULT_JUL_CHANNEL_NAME;
-			break;
-		case LTTNG_DOMAIN_PYTHON:
-			default_chan_name = DEFAULT_PYTHON_CHANNEL_NAME;
-			break;
-		default:
-			/* The switch/case we are in makes this impossible */
-			abort();
-		}
+		default_chan_name = lttng::get_default_agent_channel_name(
+			lttng::get_domain_class_from_lttng_domain_type(domain->type));
 
 		user_visible_channel_name = default_chan_name;
 

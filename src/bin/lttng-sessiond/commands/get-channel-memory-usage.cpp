@@ -7,6 +7,7 @@
 
 #include "get-channel-memory-usage.hpp"
 
+#include <common/domain.hpp>
 #include <common/error.hpp>
 #include <common/exception.hpp>
 #include <common/format.hpp>
@@ -16,20 +17,7 @@ namespace lsc = lttng::sessiond::commands;
 namespace {
 void validate_agent_channel_name(lttng::domain_class domain, lttng::c_string_view channel_name)
 {
-	const auto expected_channel_name = [domain]() {
-		switch (domain) {
-		case lttng::domain_class::LOG4J:
-			return DEFAULT_LOG4J_CHANNEL_NAME;
-		case lttng::domain_class::LOG4J2:
-			return DEFAULT_LOG4J2_CHANNEL_NAME;
-		case lttng::domain_class::JAVA_UTIL_LOGGING:
-			return DEFAULT_JUL_CHANNEL_NAME;
-		case lttng::domain_class::PYTHON_LOGGING:
-			return DEFAULT_PYTHON_CHANNEL_NAME;
-		default:
-			std::abort();
-		}
-	}();
+	const char *const expected_channel_name = lttng::get_default_agent_channel_name(domain);
 
 	if (expected_channel_name != channel_name) {
 		LTTNG_THROW_INVALID_ARGUMENT_ERROR(fmt::format(
