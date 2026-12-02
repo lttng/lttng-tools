@@ -1760,6 +1760,12 @@ class Session(abc.ABC):
         raise NotImplementedError
 
     @abc.abstractmethod
+    def channels(self, domain):
+        # type: (TracingDomain) -> Iterator[Channel]
+        """List the channels of a domain."""
+        raise NotImplementedError
+
+    @abc.abstractmethod
     def start(self):
         # type: () -> None
         raise NotImplementedError

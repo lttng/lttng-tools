@@ -1293,6 +1293,24 @@ class _Session(lttngctl.Session):
             )
         )
 
+    def channels(self, domain):
+        # type: (lttngctl.TracingDomain) -> Iterator[lttngctl.Channel]
+        target_domain = self._get_mi_domain(domain)
+        if target_domain is None:
+            return
+
+        channels_elem = LTTngClient._mi_find_in_element(target_domain, "channels")
+        if channels_elem is None:
+            return
+
+        for channel_elem in channels_elem:
+            yield _Channel(
+                self._client,
+                LTTngClient._mi_get_in_element(channel_elem, "name").text,
+                domain,
+                self,
+            )
+
     def add_context(self, context_type):
         # type: (lttngctl.ContextType) -> None
         pass
