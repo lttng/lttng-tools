@@ -409,7 +409,7 @@ This function, depending on \lt_p{channel->name}:
   <dt>Otherwise
   <dd>
     Creates and enables a new event record channel, considering all the properties of
-    \lt_p{channel} except \lt_p{channel->enabled}.
+    \lt_p{channel} except \lt_p{lttng_channel::enabled}.
 </dl>
 
 @param[in] handle
