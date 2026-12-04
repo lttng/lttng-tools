@@ -265,7 +265,6 @@ void consumer_wait_metadata_cache_flushed(struct lttng_consumer_channel *channel
 					  bool invoked_by_timer)
 {
 	assert(channel);
-	assert(!channel->is_deleted);
 	assert(channel->metadata_cache);
 
 	if (consumer_metadata_cache_is_flushed(channel, offset, invoked_by_timer)) {
