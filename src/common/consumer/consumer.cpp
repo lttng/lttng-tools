@@ -447,6 +447,7 @@ void consumer_del_channel(struct lttng_consumer_channel *channel)
 	}
 
 	channel->is_deleted = true;
+	TESTPOINT("consumer_channel_deleted");
 	call_rcu(&channel->node.head, free_channel_rcu);
 end:
 	pthread_mutex_unlock(&channel->lock);

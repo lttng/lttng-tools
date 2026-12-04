@@ -42,6 +42,9 @@ if __name__ == "__main__":
             },
             "requires_multi_user": True,
         },
+        {
+            "function": tests.test_metadata_push_with_relayd_interruption,
+        },
     ]
 
     tap = lttngtest.TapGenerator(len(tests))

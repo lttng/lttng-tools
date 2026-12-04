@@ -23,6 +23,7 @@
 #include <common/format.hpp>
 #include <common/relayd/relayd.hpp>
 #include <common/string-utils/format.hpp>
+#include <common/testpoint/testpoint.hpp>
 #include <common/urcu.hpp>
 #include <common/uri.hpp>
 
@@ -1561,6 +1562,8 @@ int consumer_push_metadata(struct consumer_socket *socket,
 
 	DBG3("Consumer pushing metadata on sock %d of len %zu", *socket->fd_ptr, len);
 
+	/* The consumer daemon has found the metadata channel and awaits its contents. */
+	TESTPOINT("consumer_push_metadata_contents");
 	ret = consumer_socket_send(socket, metadata_str, len);
 	if (ret < 0) {
 		goto end;

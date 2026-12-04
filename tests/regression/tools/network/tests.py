@@ -217,3 +217,171 @@ def test_session_creation_with_relayd_interruption(
             channel_count, channel_success_count, traced_uid_count
         )
     )
+
+
+def test_metadata_push_with_relayd_interruption(tap, test_env):
+    """
+    Check that the consumer daemon survives losing its relay daemon
+    connection in the middle of a metadata push.
+
+    The session daemon pushes metadata to the consumer daemon in two
+    steps. First, it sends the command header with the channel key, to
+    which the consumer daemon replies once it has found the metadata
+    channel. It then sends the metadata string, which the consumer
+    daemon appends to the channel it found.
+
+    If the relay daemon connection drops between those two steps, the
+    consumer daemon deletes the metadata channel while the push still
+    refers to it.
+
+    The test widens the window with two testpoints:
+
+    `consumer_push_metadata_contents` (session daemon):
+        The consumer daemon has replied to the command and waits for the
+        metadata. Stopping here holds the "push" between its two steps.
+
+    `consumer_channel_deleted` (consumer daemon):
+        A channel was just marked as deleted. Reaching it for the
+        metadata channel means that the held "push" now refers to a
+        deleted channel.
+
+    The relay daemon is killed while the session daemon is held. Another
+    application then fills sub-buffers since the consumer daemon only
+    notices the loss when it sends data. Once the metadata channel is
+    deleted, the session daemon is released and completes the push.
+    Recording events in a new session then serves to show that the
+    consumer daemon is still functional.
+    """
+    if not lttngtest.utils.gdb_exists():
+        tap.missing_platform_requirement("GDB required to run this test", max_skip=1)
+        return
+
+    client = lttngtest.LTTngClient(test_env, log=tap.diagnostic)
+    output = lttngtest.NetworkSessionOutputLocation(
+        "net://{}:{}:{}/".format(
+            "localhost",
+            test_env.lttng_relayd_control_port,
+            test_env.lttng_relayd_data_port,
+        )
+    )
+
+    session = client.create_session(output=output)
+    channel = session.add_channel(
+        lttngtest.lttngctl.TracingDomain.User,
+        subbuf_size=os.sysconf("SC_PAGE_SIZE"),
+    )
+    channel.add_recording_rule(lttngtest.lttngctl.UserTracepointEventRule("*"))
+    session.start()
+
+    app = test_env.launch_wait_trace_test_application(1000)
+
+    # Tearing down this application's session pushes the metadata (not
+    # sent yet) of the event classes which both applications registered.
+    metadata_app = test_env.launch_wait_trace_test_application(1, wait_before_exit=True)
+    metadata_app.trace()
+    metadata_app.wait_for_tracing_done()
+
+    workdir = lttngtest.TemporaryDirectory("lttngtest_gdb")
+    logging.info("Using GDB workdir: '{}'".format(str(workdir.path)))
+    consumerd_pid = test_env.lttng_consumerd_get_pid(
+        lttngtest.ConsumerType.UST64
+        if platform.architecture()[0] == "64bit"
+        else lttngtest.ConsumerType.UST32
+    )
+    consumerd_gdb_attached_file = workdir.path / "consumerd_attached"
+    sessiond_gdb_attached_file = workdir.path / "sessiond_attached"
+    push_held_file = workdir.path / "push_held"
+    push_resume_file = workdir.path / "push_resume"
+
+    # Hold the push between its two steps (look-up and push).
+    sessiond_gdb_process, sessiond_gdb_script = lttngtest.utils.gdb_script(
+        [
+            "attach {}".format(test_env._sessiond.pid),
+            "python break_testpoint({!r})".format(
+                "lttng_tools_testpoint_consumer_push_metadata_contents"
+            ),
+            "shell touch {}".format(sessiond_gdb_attached_file),
+            "continue",
+            "shell touch {}".format(push_held_file),
+            "shell while [ ! -e {} ]; do sleep 0.1; done".format(push_resume_file),
+            "detach",
+            "quit",
+        ],
+        capture_output=True,
+    )
+    consumerd_gdb_process = None
+    try:
+        wait_for_file(sessiond_gdb_attached_file)
+
+        metadata_app.touch_exit_file()
+        wait_for_file(push_held_file)
+
+        # Exits once the metadata channel is deleted.
+        consumerd_gdb_process, consumerd_gdb_script = lttngtest.utils.gdb_script(
+            [
+                "attach {}".format(consumerd_pid),
+                # Sending to the killed relay daemon raises SIGPIPE.
+                "handle SIGPIPE nostop noprint pass",
+                "python break_testpoint({!r}, condition={!r})".format(
+                    "lttng_tools_testpoint_consumer_channel_deleted",
+                    '$_streq(channel->name, "metadata")',
+                ),
+                "shell touch {}".format(consumerd_gdb_attached_file),
+                "continue",
+                "detach",
+                "quit",
+            ],
+            capture_output=True,
+        )
+        wait_for_file(consumerd_gdb_attached_file)
+
+        logging.info("Terminating lttng-relayd pid {}".format(test_env._relayd.pid))
+        test_env._relayd.terminate()
+        test_env._relayd.wait()
+        # Fill some sub-buffers to trigger the consumption and detection
+        # of the dead relay daemon connection.
+        app.trace()
+
+        logging.info("Waiting for the consumer daemon to delete the metadata channel")
+        _, timed_out = lttngtest.utils.gdb_wait(
+            consumerd_gdb_process, tap.diagnostic, timeout_s=60
+        )
+        assert (
+            not timed_out and consumerd_gdb_process.returncode == 0
+        ), "The consumer daemon did not delete the metadata channel"
+    finally:
+        logging.info("Resuming the metadata push")
+        push_resume_file.touch()
+        lttngtest.utils.gdb_wait(sessiond_gdb_process, tap.diagnostic, timeout_s=60)
+        if consumerd_gdb_process is not None and consumerd_gdb_process.poll() is None:
+            lttngtest.utils.gdb_interrupt_and_wait(consumerd_gdb_process)
+
+    metadata_app.wait_for_exit()
+    app.wait_for_exit()
+
+    # Destroying the session currently fails since its relay daemon is
+    # gone; it's a known issue at this time.
+    try:
+        session.destroy()
+    except lttngtest.lttng.LTTngClientError:
+        pass
+
+    # Attempt tracing to verify the basic health of the daemons.
+    trace_path = test_env.create_temporary_directory("trace")
+    session = client.create_session(
+        output=lttngtest.LocalSessionOutputLocation(trace_path)
+    )
+    channel = session.add_channel(lttngtest.lttngctl.TracingDomain.User)
+    channel.add_recording_rule(lttngtest.lttngctl.UserTracepointEventRule("tp:tptest"))
+    session.start()
+    app = test_env.launch_wait_trace_test_application(100)
+    app.trace()
+    app.wait_for_tracing_done()
+    app.wait_for_exit()
+    session.stop()
+    session.destroy()
+
+    received, discarded = lttngtest.count_events(trace_path)
+    assert received == 100, "Expected 100 event records, got {}".format(received)
+
+    tap.ok("test_metadata_push_with_relayd_interruption")
