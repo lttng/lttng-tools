@@ -99,16 +99,40 @@ def install_breakpoint_commands(breakpoints, commands):
         bp.commands = commands_text
 
 
-def break_testpoint(prefix):
+def matching_testpoints(prefix):
+    """
+    Return the testpoint symbols of the selected inferior which start with
+    `prefix`: TESTPOINT() symbols are emitted as <name>.<unique-id>.
+
+    Fail the GDB script when no testpoint matches (for example, when the
+    symbols of the inferior are stripped).
+    """
     pid = gdb.selected_inferior().pid
-    testpoints = get_testpoints(pid)
+    testpoints = [
+        testpoint for testpoint in get_testpoints(pid) if testpoint.startswith(prefix)
+    ]
+    if not testpoints:
+        raise gdb.GdbError("No testpoint matching '{}' found".format(prefix))
+
+    return testpoints
+
+
+def break_testpoint(prefix, condition=None):
+    """
+    Break on the testpoints matching `prefix` (see matching_testpoints()) and
+    return the breakpoints.
+
+    `condition` is an optional GDB expression, evaluated in the frame of the
+    testpoint, which must hold for a breakpoint to stop.
+    """
     breakpoints = []
-    for testpoint in testpoints:
-        # TESTPOINT() symbols are emitted as <name>.<unique-id>.
-        if testpoint.startswith(prefix):
-            bp = gdb.Breakpoint(testpoint)
-            bp.enabled = True
-            breakpoints.append(bp)
+    for testpoint in matching_testpoints(prefix):
+        bp = gdb.Breakpoint(testpoint)
+        bp.enabled = True
+        if condition is not None:
+            bp.condition = condition
+
+        breakpoints.append(bp)
 
     return breakpoints
 
@@ -133,14 +157,10 @@ def break_testpoint_callback(prefix, callback):
     Like break_testpoint(), but the breakpoints delegate their stop decision
     to `callback` (see CallbackBreakpoint).
     """
-    pid = gdb.selected_inferior().pid
-    testpoints = get_testpoints(pid)
     breakpoints = []
-    for testpoint in testpoints:
-        # TESTPOINT() symbols are emitted as <name>.<unique-id>.
-        if testpoint.startswith(prefix):
-            bp = CallbackBreakpoint(testpoint, callback)
-            bp.enabled = True
-            breakpoints.append(bp)
+    for testpoint in matching_testpoints(prefix):
+        bp = CallbackBreakpoint(testpoint, callback)
+        bp.enabled = True
+        breakpoints.append(bp)
 
     return breakpoints

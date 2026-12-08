@@ -4,17 +4,12 @@
 import contextlib
 import mmap
 import os
-import pathlib
 import shutil
 import signal
 import subprocess
 
 import bt2
 import lttngtest
-
-gdb_helper_script_path = (
-    pathlib.Path(__file__).absolute().parents[3] / "utils" / "gdb_helper.py"
-)
 
 DEFAULT_SUBBUF_SIZE = mmap.PAGESIZE
 DEFAULT_SUBBUF_COUNT = 8
@@ -264,7 +259,7 @@ class StallScenario:
                     "set auto-load off",
                     "handle SIGTRAP stop noprint nopass",
                     "handle SIGSTOP stop noprint nopass",
-                    "source {}".format(gdb_helper_script_path),
+                    "source {}".format(lttngtest.utils.gdb_helper_script_path),
                 ]
             )
 

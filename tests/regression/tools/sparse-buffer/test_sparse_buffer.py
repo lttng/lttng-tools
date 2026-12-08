@@ -9,7 +9,6 @@ import logging
 import mmap
 import os
 import pathlib
-import signal
 import subprocess
 import sys
 import time
@@ -21,7 +20,6 @@ sys.path.insert(0, str(test_utils_import_path))
 
 import lttngtest
 
-gdb_helper_script_path = test_utils_import_path / "gdb_helper.py"
 _MEMORY_RECLAIM_TASK_TESTPOINT_PREFIX = "lttng_tools_testpoint_memory_reclaim_timer"
 _MEMORY_RECLAIM_DEFERRED_TESTPOINT_PREFIX = (
     "lttng_tools_testpoint_memory_reclaim_request_deferred"
@@ -83,22 +81,6 @@ def get_consumerd_pid(sessiond_pid):
     return None
 
 
-def _interrupt_and_wait_gdb(process):
-    """
-    Interrupt a GDB blocked in `continue` and reap it.
-
-    Only SIGINT/SIGTERM are used so GDB detaches and restores the breakpointed
-    instructions; SIGKILL would leave the breakpoints in place and crash the
-    daemon with SIGTRAP.
-    """
-    process.send_signal(signal.SIGINT)
-    while process.poll() is None:
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.send_signal(signal.SIGTERM)
-
-
 def make_memory_reclaim_timer_gdb_commands(
     consumerd_pid, channel_names, gdb_debug_directory
 ):
@@ -112,9 +94,7 @@ def make_memory_reclaim_timer_gdb_commands(
     pass complete before moving on to the next channel. GDB exits once every
     channel's timer has fired, so a caller only has to wait for its termination.
     """
-    commands = [
-        "source {}".format(gdb_helper_script_path),
-    ]
+    commands = []
 
     if gdb_debug_directory:
         commands.append("set debug-file-directory {}".format(gdb_debug_directory))
@@ -124,17 +104,10 @@ def make_memory_reclaim_timer_gdb_commands(
     for channel_name in channel_names:
         commands.extend(
             [
-                "python",
-                "bps = break_testpoint({!r})".format(
-                    _MEMORY_RECLAIM_TASK_TESTPOINT_PREFIX
+                "python break_testpoint({!r}, condition={!r})".format(
+                    _MEMORY_RECLAIM_TASK_TESTPOINT_PREFIX,
+                    '$_streq(this->_channel.name, "{}")'.format(channel_name),
                 ),
-                "if not bps:",
-                "    raise gdb.GdbError('No memory reclaim timer testpoint found')",
-                "for bp in bps:",
-                "    bp.condition = '$_streq(this->_channel.name, \"{}\")'".format(
-                    channel_name
-                ),
-                "end",
                 "continue",
                 "finish",
                 "delete",
@@ -166,9 +139,7 @@ def make_memory_reclaim_request_deferred_gdb_commands(
     lines for the caller to parse, letting it assert that the request actually
     took the asynchronous (deferral) path over every expected channel.
     """
-    commands = [
-        "source {}".format(gdb_helper_script_path),
-    ]
+    commands = []
 
     if gdb_debug_directory:
         commands.append("set debug-file-directory {}".format(gdb_debug_directory))
@@ -186,27 +157,21 @@ def make_memory_reclaim_request_deferred_gdb_commands(
                 "def count_deferred(breakpoint):",
                 "    setup_counters['deferred'] += 1",
                 "    return False",
-                "if not break_testpoint_callback({!r}, count_suspended):".format(
+                "break_testpoint_callback({!r}, count_suspended)".format(
                     _MEMORY_RECLAIM_CHANNEL_SUSPENDED_TESTPOINT_PREFIX
                 ),
-                "    raise gdb.GdbError('No memory reclaim channel suspended testpoint found')",
-                "if not break_testpoint_callback({!r}, count_deferred):".format(
+                "break_testpoint_callback({!r}, count_deferred)".format(
                     _MEMORY_RECLAIM_STREAM_DEFERRED_TESTPOINT_PREFIX
                 ),
-                "    raise gdb.GdbError('No memory reclaim stream deferred testpoint found')",
                 "end",
             ]
         )
 
     commands.extend(
         [
-            "python",
-            "bps = break_testpoint({!r})".format(
+            "python break_testpoint({!r})".format(
                 _MEMORY_RECLAIM_DEFERRED_TESTPOINT_PREFIX
             ),
-            "if not bps:",
-            "    raise gdb.GdbError('No memory reclaim request deferred testpoint found')",
-            "end",
             # Notify that the breakpoint is in place; the request can now be
             # fired. Backgrounded so GDB does not block on opening the FIFO (the
             # breakpoint is already armed above, so the ordering holds either
@@ -268,20 +233,10 @@ def _run_memory_reclaim_timer_gdb(test_env, log, channel_names, timeout_s=None):
         make_memory_reclaim_timer_gdb_commands(
             consumerd_pid, channel_names, os.getenv("GDB_DEBUG_FILE_DIRECTORY")
         ),
-        {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT},
+        capture_output=True,
     )
 
-    timed_out = False
-    try:
-        output, _ = process.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _interrupt_and_wait_gdb(process)
-        output, _ = process.communicate()
-
-    for line in output.decode("utf-8", errors="ignore").splitlines():
-        log("GDB: {}".format(line))
-
+    _, timed_out = lttngtest.utils.gdb_wait(process, log, timeout_s)
     if timed_out:
         log(
             "Timed out waiting for the memory reclaim timer to fire on channels: {}".format(
@@ -360,7 +315,7 @@ def start_wait_for_reclaim_request_deferred(test_env, log, count_setup=False):
             os.getenv("GDB_DEBUG_FILE_DIRECTORY"),
             count_setup,
         ),
-        {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT},
+        capture_output=True,
     )
 
     # Block until GDB has armed the breakpoint so the request issued next can not
@@ -389,9 +344,7 @@ def make_memory_reclaim_timer_keys_gdb_commands(
     GDB documents that a stop() method must not be combined with a breakpoint
     condition.
     """
-    commands = [
-        "source {}".format(gdb_helper_script_path),
-    ]
+    commands = []
 
     if gdb_debug_directory:
         commands.append("set debug-file-directory {}".format(gdb_debug_directory))
@@ -416,10 +369,9 @@ def make_memory_reclaim_timer_keys_gdb_commands(
             "        seen_keys.add(fired_key)",
             "        print('RECLAIM_TIMER_KEY: {}'.format(fired_key))",
             "    return len(seen_keys) >= {}".format(expected_key_count),
-            "if not break_testpoint_callback({!r}, on_reclaim_timer_fire):".format(
+            "break_testpoint_callback({!r}, on_reclaim_timer_fire)".format(
                 _MEMORY_RECLAIM_TASK_TESTPOINT_PREFIX
             ),
-            "    raise gdb.GdbError('No memory reclaim timer testpoint found')",
             "end",
             # Block until `expected_key_count` distinct keys have fired.
             "continue",
@@ -470,18 +422,13 @@ def memory_reclaim_timer_distinct_channel_keys(
             expected_key_count,
             os.getenv("GDB_DEBUG_FILE_DIRECTORY"),
         ),
-        {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT},
+        capture_output=True,
     )
 
-    try:
-        output, _ = process.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        _interrupt_and_wait_gdb(process)
-        output, _ = process.communicate()
+    output_lines, _ = lttngtest.utils.gdb_wait(process, log, timeout_s)
 
     keys = set()
-    for line in output.decode("utf-8", errors="ignore").splitlines():
-        log("GDB: {}".format(line))
+    for line in output_lines:
         if line.startswith("RECLAIM_TIMER_KEY:"):
             keys.add(int(line.split(":", 1)[1]))
 
@@ -1818,13 +1765,15 @@ def test_auto_reclaim_resumes_after_explicit_reclaim_per_process_buffers(
         try:
             # GDB's exit means the request is set up and, since consumption is
             # still paused, pending for every channel.
-            barrier_gdb.wait(timeout=60)
-            output = barrier_gdb.stdout.read().decode("utf-8", errors="ignore")
-            assert barrier_gdb.returncode == 0, "GDB did not reach the testpoint"
+            output_lines, timed_out = lttngtest.utils.gdb_wait(
+                barrier_gdb, tap.diagnostic, timeout_s=60
+            )
+            assert (
+                not timed_out and barrier_gdb.returncode == 0
+            ), "GDB did not reach the testpoint"
             barrier_gdb = None
 
-            for line in output.splitlines():
-                tap.diagnostic("GDB: {}".format(line))
+            for line in output_lines:
                 if line.startswith("RECLAIM_SETUP_SUSPENDED_CHANNELS:"):
                     suspended_count = int(line.split(":", 1)[1])
                 elif line.startswith("RECLAIM_SETUP_DEFERRED_STREAMS:"):
@@ -1834,7 +1783,7 @@ def test_auto_reclaim_resumes_after_explicit_reclaim_per_process_buffers(
             # thread would hang. GDB is reaped first (the resume attaches its
             # own GDB), and reaped here if the testpoint was never hit.
             if barrier_gdb is not None:
-                _interrupt_and_wait_gdb(barrier_gdb)
+                lttngtest.utils.gdb_interrupt_and_wait(barrier_gdb)
             test_env.lttng_consumerd_resume(consumerd_type)
 
         # Completing the request (its deferred sub-buffers are reclaimed from
@@ -1948,11 +1897,12 @@ def test_explicit_reclaim_without_age_limit_survives_deferral(tap, test_env, cli
             # Wait for GDB to hit the testpoint and exit: this deterministically
             # confirms that the request's deferral is in place before consumption
             # resumes.
-            deferred_gdb.wait(timeout=60)
-            output = deferred_gdb.stdout.read().decode("utf-8", errors="ignore")
-            for line in output.splitlines():
-                tap.diagnostic("GDB: {}".format(line))
-            assert deferred_gdb.returncode == 0, "GDB did not reach the testpoint"
+            _, timed_out = lttngtest.utils.gdb_wait(
+                deferred_gdb, tap.diagnostic, timeout_s=60
+            )
+            assert (
+                not timed_out and deferred_gdb.returncode == 0
+            ), "GDB did not reach the testpoint"
             deferred_gdb = None
         finally:
             # Reap GDB if it is still attached (for instance if the testpoint
@@ -1962,7 +1912,7 @@ def test_explicit_reclaim_without_age_limit_survives_deferral(tap, test_env, cli
             # executor is shut down) would hang instead of failing. GDB must
             # detach first, as resuming attaches a GDB of its own.
             if deferred_gdb is not None:
-                _interrupt_and_wait_gdb(deferred_gdb)
+                lttngtest.utils.gdb_interrupt_and_wait(deferred_gdb)
 
             # On the nominal path, resuming consumption completes the deferred
             # sub-buffers from the consumption path. On the buggy daemon this

@@ -69,7 +69,7 @@ def make_sessiond_gdb_script(pid, marker_file, ready_fifo, gdb_debug_directory):
     commands = [
         "set breakpoint pending on",
         "set pagination off",
-        "source {}".format(gdb_helper_script_path),
+        "source {}".format(lttngtest.utils.gdb_helper_script_path),
     ]
 
     if gdb_debug_directory:
@@ -80,8 +80,6 @@ def make_sessiond_gdb_script(pid, marker_file, ready_fifo, gdb_debug_directory):
             "attach {}".format(pid),
             "python",
             "bps = break_testpoint('lttng_tools_testpoint_ust_app_release')",
-            "if not bps:",
-            "    raise gdb.GdbError('No matching ust_app_release testpoint')",
             "install_breakpoint_commands("
             "bps, {!r})".format(
                 [
@@ -125,7 +123,7 @@ def make_app_gdb_script(
         "set pagination off",
         "handle SIGTRAP stop noprint nopass",
         "handle SIGSTOP stop noprint nopass",
-        "source {}".format(gdb_helper_script_path),
+        "source {}".format(lttngtest.utils.gdb_helper_script_path),
     ]
 
     if gdb_debug_directory:
@@ -136,8 +134,6 @@ def make_app_gdb_script(
             "attach {}".format(pid),
             "python",
             "bps = break_testpoint('lttng_ust_testpoint_comm_handle_message')",
-            "if not bps:",
-            "    raise gdb.GdbError('No matching comm_handle_message testpoint')",
             "install_breakpoint_commands("
             "bps, {!r})".format(
                 [
