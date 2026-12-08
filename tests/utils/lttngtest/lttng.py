@@ -9,6 +9,7 @@ from . import lttngctl, logger, environment
 
 import enum
 import os
+import pathlib
 import shlex
 import sqlite3
 import subprocess
@@ -1384,8 +1385,8 @@ class _Session(lttngctl.Session):
         self._client._run_cmd(" ".join([shlex.quote(arg) for arg in args]))
 
     def rotate(self, wait=True):
-        # type: (bool) -> None
-        self._client.rotate_session_by_name(self.name, wait)
+        # type: (bool) -> Optional[lttngctl.TraceArchiveLocation]
+        return self._client.rotate_session_by_name(self.name, wait)
 
     def record_snapshot(self, output_location=None):
         # type: (Optional[lttngctl.SessionOutputLocation]) -> None
@@ -1906,10 +1907,53 @@ class LTTngClient(logger._Logger, lttngctl.Controller):
         self._run_cmd("destroy --all")
 
     def rotate_session_by_name(self, name, wait=True):
-        self._run_cmd(
+        # type: (str, bool) -> Optional[lttngctl.TraceArchiveLocation]
+        rotate_xml, _ = self._run_cmd(
             "rotate '{session_name}' {wait_option}".format(
                 session_name=name, wait_option="-n" if wait is False else ""
             )
+        )
+
+        root = xml.etree.ElementTree.fromstring(rotate_xml)
+        command_output = LTTngClient._mi_get_in_element(root, "output")
+        rotation = LTTngClient._mi_get_in_element(command_output, "rotation")
+        location = LTTngClient._mi_find_in_element(rotation, "location")
+        if location is None:
+            return None
+
+        return LTTngClient._trace_archive_location_from_mi(location)
+
+    @staticmethod
+    def _trace_archive_location_from_mi(location):
+        # type: (xml.etree.ElementTree.Element) -> lttngctl.TraceArchiveLocation
+        local = LTTngClient._mi_find_in_element(location, "local")
+        if local is not None:
+            return lttngctl.LocalTraceArchiveLocation(
+                pathlib.Path(
+                    LTTngClient._mi_get_in_element(local, "absolute_path").text
+                )
+            )
+
+        relay = LTTngClient._mi_get_in_element(location, "relay")
+
+        def optional_text(name):
+            # type: (str) -> Optional[str]
+            element = LTTngClient._mi_find_in_element(relay, name)
+            return element.text if element is not None else None
+
+        control_port = optional_text("control_port")
+        data_port = optional_text("data_port")
+        relative_path = optional_text("relative_path")
+        return lttngctl.RelayTraceArchiveLocation(
+            host=LTTngClient._mi_get_in_element(relay, "host").text,
+            protocol=lttngctl.TraceArchiveLocationRelayProtocol(
+                LTTngClient._mi_get_in_element(relay, "protocol").text
+            ),
+            control_port=int(control_port) if control_port is not None else None,
+            data_port=int(data_port) if data_port is not None else None,
+            relative_path=(
+                pathlib.PurePath(relative_path) if relative_path is not None else None
+            ),
         )
 
     def snapshot_record(self, name, output_location=None):

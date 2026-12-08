@@ -1523,6 +1523,64 @@ class NetworkSessionOutputLocation(SessionOutputLocation):
         return self._set_url
 
 
+class TraceArchiveLocation(abc.ABC):
+    """Location of the trace archive which a session rotation produces."""
+
+    pass
+
+
+class LocalTraceArchiveLocation(TraceArchiveLocation):
+    def __init__(self, path):
+        # type: (pathlib.Path) -> None
+        self._path = path
+
+    @property
+    def path(self):
+        # type: () -> pathlib.Path
+        """Absolute path of the trace archive."""
+        return self._path
+
+
+class TraceArchiveLocationRelayProtocol(enum.Enum):
+    TCP = "TCP"
+
+
+class RelayTraceArchiveLocation(TraceArchiveLocation):
+    def __init__(self, host, protocol, control_port, data_port, relative_path):
+        # type: (str, TraceArchiveLocationRelayProtocol, Optional[int], Optional[int], Optional[pathlib.PurePath]) -> None
+        self._host = host
+        self._protocol = protocol
+        self._control_port = control_port
+        self._data_port = data_port
+        self._relative_path = relative_path
+
+    @property
+    def host(self):
+        # type: () -> str
+        return self._host
+
+    @property
+    def protocol(self):
+        # type: () -> TraceArchiveLocationRelayProtocol
+        return self._protocol
+
+    @property
+    def control_port(self):
+        # type: () -> Optional[int]
+        return self._control_port
+
+    @property
+    def data_port(self):
+        # type: () -> Optional[int]
+        return self._data_port
+
+    @property
+    def relative_path(self):
+        # type: () -> Optional[pathlib.PurePath]
+        """Path of the trace archive relative to the relay daemon's output directory."""
+        return self._relative_path
+
+
 class ProcessAttributeTracker(abc.ABC):
     """
     Process attribute tracker used to filter before the evaluation of event
@@ -1797,7 +1855,11 @@ class Session(abc.ABC):
 
     @abc.abstractmethod
     def rotate(self, wait=True):
-        # type: (bool) -> None
+        # type: (bool) -> Optional[TraceArchiveLocation]
+        """
+        Rotate the session and return the location of the trace archive, or
+        None when there's none (no wait or expired rotation).
+        """
         raise NotImplementedError
 
     @abc.abstractmethod
@@ -1993,9 +2055,10 @@ class Controller(abc.ABC):
 
     @abc.abstractmethod
     def rotate_session_by_name(self, name, wait=True):
-        # type: (str, bool) -> None
+        # type: (str, bool) -> Optional[TraceArchiveLocation]
         """
-        Rotate a session
+        Rotate a session and return the location of its trace archive, if
+        any.
         """
         raise NotImplementedError
 
