@@ -2512,6 +2512,40 @@ enum lttng_error_code cmd_enable_channel_internal(ltt_session::locked_ref& sessi
 			return LTTNG_ERR_AGENT_TRACING_DISABLED;
 		}
 
+		/*
+		 * FIXME
+		 *
+		 * Current agent implementation limitations force us to allow
+		 * only one channel at once in "agent" subdomains. Each
+		 * subdomain has a default channel name which must be strictly
+		 * adhered to.
+		 */
+		if (domain->type == LTTNG_DOMAIN_JUL) {
+			if (strncmp(new_channel_attr->name,
+				    DEFAULT_JUL_CHANNEL_NAME,
+				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
+				return LTTNG_ERR_INVALID_CHANNEL_NAME;
+			}
+		} else if (domain->type == LTTNG_DOMAIN_LOG4J) {
+			if (strncmp(new_channel_attr->name,
+				    DEFAULT_LOG4J_CHANNEL_NAME,
+				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
+				return LTTNG_ERR_INVALID_CHANNEL_NAME;
+			}
+		} else if (domain->type == LTTNG_DOMAIN_LOG4J2) {
+			if (strncmp(new_channel_attr->name,
+				    DEFAULT_LOG4J2_CHANNEL_NAME,
+				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
+				return LTTNG_ERR_INVALID_CHANNEL_NAME;
+			}
+		} else if (domain->type == LTTNG_DOMAIN_PYTHON) {
+			if (strncmp(new_channel_attr->name,
+				    DEFAULT_PYTHON_CHANNEL_NAME,
+				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
+				return LTTNG_ERR_INVALID_CHANNEL_NAME;
+			}
+		}
+
 		break;
 	default:
 		return LTTNG_ERR_UNKNOWN_DOMAIN;
@@ -2860,40 +2894,6 @@ enum lttng_error_code cmd_enable_channel_internal(ltt_session::locked_ref& sessi
 	case LTTNG_DOMAIN_LOG4J2:
 	case LTTNG_DOMAIN_PYTHON:
 	{
-		/*
-		 * FIXME
-		 *
-		 * Current agent implementation limitations force us to allow
-		 * only one channel at once in "agent" subdomains. Each
-		 * subdomain has a default channel name which must be strictly
-		 * adhered to.
-		 */
-		if (domain->type == LTTNG_DOMAIN_JUL) {
-			if (strncmp(new_channel_attr->name,
-				    DEFAULT_JUL_CHANNEL_NAME,
-				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
-				return LTTNG_ERR_INVALID_CHANNEL_NAME;
-			}
-		} else if (domain->type == LTTNG_DOMAIN_LOG4J) {
-			if (strncmp(new_channel_attr->name,
-				    DEFAULT_LOG4J_CHANNEL_NAME,
-				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
-				return LTTNG_ERR_INVALID_CHANNEL_NAME;
-			}
-		} else if (domain->type == LTTNG_DOMAIN_LOG4J2) {
-			if (strncmp(new_channel_attr->name,
-				    DEFAULT_LOG4J2_CHANNEL_NAME,
-				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
-				return LTTNG_ERR_INVALID_CHANNEL_NAME;
-			}
-		} else if (domain->type == LTTNG_DOMAIN_PYTHON) {
-			if (strncmp(new_channel_attr->name,
-				    DEFAULT_PYTHON_CHANNEL_NAME,
-				    LTTNG_SYMBOL_NAME_LEN - 1) != 0) {
-				return LTTNG_ERR_INVALID_CHANNEL_NAME;
-			}
-		}
-
 		auto& orchestrator = session->get_ust_orchestrator();
 
 		if (channel_is_new) {
