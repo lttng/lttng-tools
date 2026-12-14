@@ -1,3 +1,110 @@
+2026-12-14 lttng-tools 2.15.3 (National Bouillabaisse Day)
+	* tests: sparse-buffer: check the memory usage of a large buffer
+	* tests: network: list the session after the relay daemon dies
+	* tests: network: trace two users when the relay daemon dies
+	* Fix: sessiond: abort iterating keys of a channel missing from a registry
+	* Fix: sessiond: abort opening packets with an empty per-UID registry
+	* lttng: fix lttng list build failure with `--enable-embedded-help`
+	* tests: fix race in trace validation post-rotation
+	* tests: lttngtest: make Session.rotate() return the archive location
+	* Fix: ust-consumerd: abort on metadata push after relay daemon loss
+	* tests: unit: scheduler: use the scheduler while a queued task runs
+	* Fix: common: scheduler locks queued tasks while holding its own lock
+	* tests: unit: scheduler: declare the task executor as const
+	* tests: unit: scheduler: cancel a periodic task while it is re-queued
+	* Fix: common: scheduler re-arms a task canceled while it is re-queued
+	* tests: scheduler unit tests for re-arming a cancelled task
+	* Fix: sessiond: unterminated channel name on disable-channel
+	* tests: lttng-crash: check that sub-buffers don't share data
+	* Fix: lttng-crash: writer sub-buffers can share the same data
+	* tests: lttng-crash: check the validation of the ring buffer geometry
+	* Fix: lttng-crash: buffer file can declare an illegal ring buffer
+	* Fix: lttng-crash: untrusted file names are printed as is
+	* tests: lttng-crash: check directories reachable through several paths
+	* tests: lttng-crash: check the traversal of the input tree
+	* lttng-crash: rework the traversal of the input tree
+	* tests: lttng-crash: check trace directories with several files
+	* tests: lttng-crash: extract buffer files of both byte orders
+	* tests: lttng-crash: check the selection and order of sub-buffers
+	* tests: lttng-crash: check the bounds of the offsets of a buffer file
+	* tests: lttng-crash: derive the buffer file layout constants
+	* tests: lttng-crash: check the validation of the buffer file header
+	* tests: lttng-crash: generate a buffer file outside of a case
+	* tests: lttng-crash: read the extracted traces with bt2
+	* tests: lttng-crash: generate the region contents with Normand
+	* lttng-crash: don't repeat the errors of a trace extraction
+	* tests: Add bounds-checking regression tests for lttng-crash
+	* tests: Add vendored copy of normand 0.24.1
+	* lttng-crash: name the buffer file with its path in extraction errors
+	* Fix: lttng-crash: wrong sub-buffer mask with 64-bit buffers on 32-bit
+	* Fix: lttng-crash: interrupting the viewer leaks the temporary directory
+	* Fix: lttng-crash: viewer failures are ignored
+	* Fix: lttng-crash: output directory is left behind on error
+	* Fix: lttng-crash: unexpected entries stop the traversal silently
+	* Fix: lttng-crash: partial metadata file is left behind on copy error
+	* Fix: lttng-crash: one failed stream file drops the rest of its trace
+	* Fix: lttng-crash: directory streams leak in extract_all_files()
+	* lttng-crash: remove S_ISLNK() test in extract_trace_recursive()
+	* Fix: lttng-crash: buffer file can declare an unbounded ring buffer
+	* lttng-crash: build paths with fmt::format() in delete_dir_recursive()
+	* lttng-crash: build paths with fmt::format() in extract_trace_recursive()
+	* lttng-crash: compare directory entry names with c_string_view
+	* lttng-crash: copy the metadata file with sendfile()
+	* lttng-crash: skip metadata file in extract_all_files()
+	* Fix: lttng-crash: metadata source path overflow
+	* Fix: lttng-crash: sub-buffers past a counter wraparound are dropped
+	* lttng-crash: read fields on demand and copy packets in the kernel
+	* lttng-crash: add context to buffer file extraction errors
+	* Fix: lttng-crash: out-of-bounds access on crafted buffer files
+	* lttng-crash: access the buffer file through a crash_buffer class
+	* lttng-crash: decode the crash ABI layout into typed descriptors
+	* Fix: lttng-crash: crash ABI header is read past the end of a short file
+	* lttng-crash: rename the variables of the sub-buffer copy
+	* lttng-crash: decode crash ABI 0.0 and 1.0 headers with one function
+	* lttng-crash: report extraction errors with exceptions
+	* common: add lttng::visit_nested_exceptions()
+	* Fix: lttng-crash: buffer file is truncated on 32-bit platforms
+	* Fix: lttng-crash: truncated buffer file is extracted without error
+	* Fix: lttng-crash: misaligned and wrong-width crash record fields
+	* lttng-crash: move static functions to anonymous namespace
+	* Fix: common: directory handles of distinct directories compare as equal
+	* Fix: common: directory handle creation failure closes descriptor 0
+	* common: Don't set loglevel when loglevel_type is `LTTNG_EVENT_LOGLEVEL_ALL`
+	* docs: Clarify value of `loglevel` when `loglevel_type` is `LTTNG_EVENT_LOGLEVEL_ALL`
+	* liblttng-ctl: Fix: support agent domains in default channel attributes
+	* Fix: common: read() reports a stale errno on a short read
+	* tests: trace-format: check escaping of CTF 1.8 environment strings
+	* Fix: sessiond: double quotes of CTF 1.8 environment strings unescaped
+	* common: c_string_view: remove pointer equality shortcut from operator==
+	* tests: unit: add stream descriptor tests
+	* common: add read_at() and write_at() to the stream descriptors
+	* common: expose the errno value of posix_error
+	* Fix: common: LTTNG_THROW_POSIX() can report an incorrect errno
+	* tests: unit: add lttng::math::is_power_of_two() tests
+	* Fix: common: is_power_of_two() ignores the upper bits of 64-bit values
+	* fix: tests: skip tests that require multiple CPUs on single CPU machines
+	* tests: lttngtest: quote names in enable-event and disable-event
+	* Fix: sessiond: consumer reply entries go to the wrong stream group
+	* Fix: consumerd: memory usage reply count doesn't match its entries
+	* Fix: tests: robust protocol test is not distributed in static builds
+	* Fix: tests: stress: kill-relayd scripts are not distributed
+	* Fix: sessiond: rollback event context when channel notification registration fails
+	* Fix: sessiond: use-after-free when logging a duplicate channel name
+	* tests: Fix Python 3.6 compatibility in test environment cleanup
+	* Fix: .clang-tidy: missing commas drop two bugprone checks
+	* Build fix: Windows and macOS build failure due to MADV_REMOVE compat
+	* Fix: sessiond: hoist chan_id extraction in ust_consumer_ask_channel
+	* Fix: sessiond: zero-initialize ust::event_class::_node in ctor
+	* Fix: common: mark fs_supports_madv_remove() noexcept
+	* Fix: Handle testing sparse buffer with multiple consumerds
+	* fix: typo in SPDX-License-Identifier tag
+	* tests: Add client test for rules differing only by exclusions
+	* tests: lttngtest: expose enabled state of listed recording rules
+	* Fix: lttng-list: list drops rules differing only by exclusions
+	* Fix: sessiond: owner id acknowledged before it is marked pending
+	* Fix: sessiond: owner id table is not purged
+	* Fix: sessiond: unknown owner-id when unregistering application
+
 2026-09-01 lttng-tools 2.15.2 (Ginger Cat Appreciation Day)
 	* tests: Use version-appropriate GDB logging command
 	* sessiond: Allow missing UST app channel when modifying events
